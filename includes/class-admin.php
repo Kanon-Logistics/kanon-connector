@@ -25,6 +25,7 @@ final class Admin {
 		add_action( 'admin_menu', array( self::class, 'menu' ), 60 );
 		add_action( 'admin_post_kanon_connector_save', array( self::class, 'handle_save' ) );
 		add_action( 'admin_post_kanon_connector_audit', array( self::class, 'handle_audit' ) );
+		add_action( 'admin_post_kanon_connector_rates', array( self::class, 'handle_rates' ) );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'assets' ) );
 		add_action( 'wp_dashboard_setup', array( self::class, 'dashboard_widget' ) );
 		add_filter( 'plugin_action_links_' . KANON_CONNECTOR_BASENAME, array( self::class, 'action_links' ) );
@@ -156,6 +157,8 @@ final class Admin {
 			'saved'   => __( 'Settings saved.', 'kanon-connector' ),
 			'queued'  => __( 'Product check started. Refresh this page in a minute to see the results.', 'kanon-connector' ),
 			'running' => __( 'A product check is already running.', 'kanon-connector' ),
+			'rates'   => __( 'Rate order saved. Shoppers see it the next time their checkout refreshes.', 'kanon-connector' ),
+			'reset'   => __( 'Rate order cleared. Checkout shows ShipStation\'s order again.', 'kanon-connector' ),
 		);
 		if ( isset( $texts[ $message ] ) ) {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( $texts[ $message ] ) . '</p></div>';
@@ -219,6 +222,7 @@ final class Admin {
 			'ShipStation for WooCommerce ' . ( ShipStation::version() ?? 'missing' ),
 			'Update channel: ' . Settings::get( 'update_channel' ) . ', auto-update: ' . ( Updates::auto_update_enabled() ? 'on' : 'off' ),
 			'Stock lock: ' . ( Stock_Lock::enabled() ? 'on' : 'off' ),
+			'Rate order: ' . self::rate_order_summary(),
 			'',
 		);
 		foreach ( $checks as $check ) {
@@ -270,6 +274,68 @@ final class Admin {
 		}
 		echo '</ul><p><a class="button" href="' . esc_url( ShipStation::zones_url() ) . '">' . esc_html__( 'Shipping zones', 'kanon-connector' ) . '</a> ';
 		echo '<a class="button" href="' . esc_url( ShipStation::settings_url() ) . '">' . esc_html__( 'ShipStation settings', 'kanon-connector' ) . '</a></p>';
+
+		self::render_rate_order();
+	}
+
+	/**
+	 * Rate order form: arrange the ShipStation rates and choose which starts selected.
+	 */
+	private static function render_rate_order(): void {
+		$rows     = Rate_Order::admin_rows();
+		$settings = Rate_Order::settings();
+		echo '<h2 id="rate-order">' . esc_html__( 'Rate order at checkout', 'kanon-connector' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Choose the order shoppers see the ShipStation rates in, and which one starts selected. A shopper can still pick any rate, and keeps the one they picked.', 'kanon-connector' ) . '</p>';
+		if ( ! $rows ) {
+			echo '<p class="description">' . esc_html__( 'No ShipStation rates seen yet. They appear here after checkout shows rates for a shipping address. To fill the list, add a product to the cart and enter an address at checkout.', 'kanon-connector' ) . '</p>';
+
+			return;
+		}
+		$saved = (bool) $settings['order'] || '' !== $settings['default'];
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="kanon_connector_rates">';
+		wp_nonce_field( 'kanon_connector_rates' );
+		echo '<table class="widefat striped kanon-connector-rates"><thead><tr>';
+		echo '<th class="kanon-connector-rate-move">' . esc_html__( 'Order', 'kanon-connector' ) . '</th>';
+		echo '<th>' . esc_html__( 'Rate', 'kanon-connector' ) . '</th>';
+		echo '<th>' . esc_html__( 'Last seen', 'kanon-connector' ) . '</th>';
+		echo '<th class="kanon-connector-rate-default">' . esc_html__( 'Starts selected', 'kanon-connector' ) . '</th>';
+		echo '</tr></thead><tbody>';
+		foreach ( $rows as $id => $row ) {
+			$label = $row['label'];
+			echo '<tr data-kanon-rate-row>';
+			echo '<td class="kanon-connector-rate-move"><input type="hidden" name="rate_order[]" value="' . esc_attr( $id ) . '">';
+			/* translators: %s: rate name. */
+			echo '<button type="button" class="button button-small" data-kanon-move="up" aria-label="' . esc_attr( sprintf( __( 'Move %s up', 'kanon-connector' ), $label ) ) . '">&uarr;</button> ';
+			/* translators: %s: rate name. */
+			echo '<button type="button" class="button button-small" data-kanon-move="down" aria-label="' . esc_attr( sprintf( __( 'Move %s down', 'kanon-connector' ), $label ) ) . '">&darr;</button></td>';
+			echo '<td><strong>' . esc_html( $label ) . '</strong><br><code>' . esc_html( $id ) . '</code></td>';
+			echo '<td>' . ( $row['seen'] ? esc_html( sprintf( /* translators: %s: time since. */ __( '%s ago', 'kanon-connector' ), human_time_diff( $row['seen'] ) ) ) : '<span class="description">' . esc_html__( 'Not recently', 'kanon-connector' ) . '</span>' ) . '</td>';
+			echo '<td class="kanon-connector-rate-default"><input type="radio" name="rate_default" value="' . esc_attr( $id ) . '"' . checked( $settings['default'], $id, false ) . ' aria-label="' . esc_attr( sprintf( /* translators: %s: rate name. */ __( 'Start with %s selected', 'kanon-connector' ), $label ) ) . '"></td>';
+			echo '</tr>';
+		}
+		echo '</tbody><tfoot><tr><td colspan="3">' . esc_html__( 'No default: the first rate in the list starts selected', 'kanon-connector' ) . '</td>';
+		echo '<td class="kanon-connector-rate-default"><input type="radio" name="rate_default" value=""' . checked( $settings['default'], '', false ) . ' aria-label="' . esc_attr__( 'No default', 'kanon-connector' ) . '"></td></tr></tfoot></table>';
+		echo '<p class="description">' . esc_html__( 'Only ShipStation rates move. Free shipping and other methods stay where WooCommerce puts them. A rate ShipStation adds later goes to the end of the list until you move it.', 'kanon-connector' ) . '</p>';
+		echo '<p>';
+		submit_button( __( 'Save rate order', 'kanon-connector' ), 'primary', 'submit', false );
+		if ( $saved ) {
+			echo ' ';
+			submit_button( __( 'Use ShipStation\'s order', 'kanon-connector' ), 'secondary', 'rate_reset', false );
+		}
+		echo '</p></form>';
+	}
+
+	/**
+	 * One line for diagnostics.
+	 */
+	private static function rate_order_summary(): string {
+		$settings = Rate_Order::settings();
+		if ( ! $settings['order'] && '' === $settings['default'] ) {
+			return 'ShipStation order';
+		}
+
+		return implode( ' > ', $settings['order'] ) . '; default ' . ( '' !== $settings['default'] ? $settings['default'] : 'first' );
 	}
 
 	/**
@@ -413,6 +479,28 @@ final class Admin {
 			Updates::set_auto_update( ! empty( $input['auto_update'] ) );
 		}
 		wp_safe_redirect( add_query_arg( 'kanon-message', 'saved', self::page_url( 'settings' ) ) );
+		exit;
+	}
+
+	/**
+	 * Save or clear the rate order.
+	 */
+	public static function handle_rates(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to change these settings.', 'kanon-connector' ), 403 );
+		}
+		check_admin_referer( 'kanon_connector_rates' );
+		if ( isset( $_POST['rate_reset'] ) ) {
+			Rate_Order::reset();
+			$message = 'reset';
+		} else {
+			// Each id is checked against the ShipStation rate id pattern in Rate_Order::save().
+			$order   = isset( $_POST['rate_order'] ) ? array_map( 'sanitize_text_field', (array) wp_unslash( $_POST['rate_order'] ) ) : array();
+			$default = isset( $_POST['rate_default'] ) ? sanitize_text_field( wp_unslash( $_POST['rate_default'] ) ) : '';
+			Rate_Order::save( $order, $default );
+			$message = 'rates';
+		}
+		wp_safe_redirect( add_query_arg( 'kanon-message', $message, self::page_url( 'shipstation' ) ) . '#rate-order' );
 		exit;
 	}
 

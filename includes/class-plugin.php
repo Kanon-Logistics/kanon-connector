@@ -10,8 +10,9 @@ namespace KanonConnector;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Wires the parts together once WooCommerce has loaded. Nothing here runs on the storefront
- * checkout path: Kanon Connector adds no shipping method, cart hook or checkout hook.
+ * Wires the parts together once WooCommerce has loaded. Kanon Connector adds no shipping method
+ * and never calls the Hub from checkout. Its only checkout hooks are Rate_Order's, which reorder
+ * ShipStation's rates and pick the default, and change nothing until the store saves an order.
  */
 final class Plugin {
 
@@ -26,6 +27,7 @@ final class Plugin {
 		}
 		Product_Audit::boot();
 		Stock_Lock::boot();
+		Rate_Order::boot();
 		if ( is_admin() ) {
 			Admin::boot();
 		}

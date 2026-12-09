@@ -34,4 +34,30 @@
 			done();
 		}
 	} );
+
+	/**
+	 * Rate order rows: <button data-kanon-move="up|down"> inside <tr data-kanon-rate-row>.
+	 * The hidden rate_order[] inputs move with their rows, so the form posts the new order.
+	 */
+	document.addEventListener( 'click', function ( event ) {
+		var button = event.target.closest( '[data-kanon-move]' );
+		if ( ! button ) {
+			return;
+		}
+		var row = button.closest( '[data-kanon-rate-row]' );
+		if ( ! row ) {
+			return;
+		}
+		var up = 'up' === button.getAttribute( 'data-kanon-move' );
+		var sibling = up ? row.previousElementSibling : row.nextElementSibling;
+		if ( ! sibling || ! sibling.hasAttribute( 'data-kanon-rate-row' ) ) {
+			return;
+		}
+		if ( up ) {
+			row.parentNode.insertBefore( row, sibling );
+		} else {
+			row.parentNode.insertBefore( sibling, row );
+		}
+		button.focus();
+	} );
 }() );

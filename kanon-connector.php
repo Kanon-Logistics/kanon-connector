@@ -2,8 +2,8 @@
 /**
  * Plugin Name:          Kanon Connector
  * Plugin URI:           https://kanonlogistics.com
- * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: ShipStation setup checks, product data checks, and stock protection for products Kanon fulfills.
- * Version:              1.0.0
+ * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: ShipStation setup checks, checkout rate order, product data checks, and stock protection for products Kanon fulfills.
+ * Version:              1.1.0
  * Author:               Kanon Logistics
  * Author URI:           https://kanonlogistics.com
  * License:              GPL-2.0-or-later
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'KANON_CONNECTOR_VERSION', '1.0.0' );
+define( 'KANON_CONNECTOR_VERSION', '1.1.0' );
 define( 'KANON_CONNECTOR_FILE', __FILE__ );
 define( 'KANON_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'KANON_CONNECTOR_URL', plugin_dir_url( __FILE__ ) );
@@ -51,6 +51,7 @@ require_once KANON_CONNECTOR_DIR . 'includes/class-shipstation.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-setup-check.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-product-audit.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-stock-lock.php';
+require_once KANON_CONNECTOR_DIR . 'includes/class-rate-order.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-updates.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-admin.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-plugin.php';

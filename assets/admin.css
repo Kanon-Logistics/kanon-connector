@@ -11,3 +11,10 @@
 .kanon-connector-counts { display: flex; gap: 24px; margin: 12px 0; }
 .kanon-connector-counts strong { font-size: 18px; margin-right: 4px; }
 .kanon-connector-locked { opacity: 0.6; cursor: not-allowed; }
+.kanon-connector-rates { max-width: 860px; }
+.kanon-connector-rates td { vertical-align: middle; }
+.kanon-connector-rates .kanon-connector-rate-move { width: 92px; white-space: nowrap; }
+.kanon-connector-rates .kanon-connector-rate-default { width: 120px; text-align: center; }
+.kanon-connector-rates code { font-size: 11px; }
+.kanon-connector-rates tbody tr:first-child [data-kanon-move="up"],
+.kanon-connector-rates tbody tr:last-child [data-kanon-move="down"] { visibility: hidden; }
