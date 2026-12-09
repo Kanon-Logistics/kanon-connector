@@ -1,0 +1,13 @@
+.kanon-connector .kanon-connector-lead { font-size: 14px; margin: 16px 0; }
+.kanon-connector-checks td { vertical-align: middle; }
+.kanon-connector-checks .kanon-connector-status { width: 64px; }
+.kanon-connector-checks .kanon-connector-action { width: 180px; text-align: right; }
+.kanon-connector-badge { display: inline-block; min-width: 44px; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; text-align: center; line-height: 18px; }
+.kanon-connector-badge.is-pass { background: #d7f0dd; color: #0a5c24; }
+.kanon-connector-badge.is-warn { background: #fcefc7; color: #6b4e00; }
+.kanon-connector-badge.is-fail { background: #f9d7d7; color: #8a1414; }
+.kanon-connector-list { margin: 8px 0; }
+.kanon-connector-list li { margin-bottom: 6px; }
+.kanon-connector-counts { display: flex; gap: 24px; margin: 12px 0; }
+.kanon-connector-counts strong { font-size: 18px; margin-right: 4px; }
+.kanon-connector-locked { opacity: 0.6; cursor: not-allowed; }

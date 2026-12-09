@@ -1,0 +1,464 @@
+<?php
+/**
+ * Admin screens.
+ *
+ * @package KanonConnector
+ */
+
+namespace KanonConnector;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * WooCommerce > Kanon, with four tabs: Status, ShipStation, Product data and Settings. Every screen
+ * and form needs the manage_woocommerce capability, and every form carries a nonce.
+ */
+final class Admin {
+
+	const PAGE       = 'kanon-connector';
+	const CAPABILITY = 'manage_woocommerce';
+
+	/**
+	 * Register hooks.
+	 */
+	public static function boot(): void {
+		add_action( 'admin_menu', array( self::class, 'menu' ), 60 );
+		add_action( 'admin_post_kanon_connector_save', array( self::class, 'handle_save' ) );
+		add_action( 'admin_post_kanon_connector_audit', array( self::class, 'handle_audit' ) );
+		add_action( 'admin_enqueue_scripts', array( self::class, 'assets' ) );
+		add_action( 'wp_dashboard_setup', array( self::class, 'dashboard_widget' ) );
+		add_filter( 'plugin_action_links_' . KANON_CONNECTOR_BASENAME, array( self::class, 'action_links' ) );
+	}
+
+	/**
+	 * URL of one tab.
+	 *
+	 * @param string $tab Tab key.
+	 */
+	public static function page_url( string $tab = 'status' ): string {
+		return add_query_arg(
+			array(
+				'page' => self::PAGE,
+				'tab'  => $tab,
+			),
+			admin_url( 'admin.php' )
+		);
+	}
+
+	/**
+	 * Tabs, in order.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function tabs(): array {
+		return array(
+			'status'      => __( 'Status', 'kanon-connector' ),
+			'shipstation' => __( 'ShipStation', 'kanon-connector' ),
+			'products'    => __( 'Product data', 'kanon-connector' ),
+			'settings'    => __( 'Settings', 'kanon-connector' ),
+		);
+	}
+
+	/**
+	 * Menu entry under WooCommerce.
+	 */
+	public static function menu(): void {
+		add_submenu_page( 'woocommerce', __( 'Kanon Connector', 'kanon-connector' ), __( 'Kanon', 'kanon-connector' ), self::CAPABILITY, self::PAGE, array( self::class, 'render' ) );
+	}
+
+	/**
+	 * Settings link on the Plugins screen.
+	 *
+	 * @param string[] $links Existing links.
+	 * @return string[]
+	 */
+	public static function action_links( array $links ): array {
+		array_unshift( $links, '<a href="' . esc_url( self::page_url() ) . '">' . esc_html__( 'Status', 'kanon-connector' ) . '</a>' );
+
+		return $links;
+	}
+
+	/**
+	 * Styles and the copy button script, on our page only.
+	 *
+	 * @param string $hook Admin page hook.
+	 */
+	public static function assets( string $hook ): void {
+		if ( 'woocommerce_page_' . self::PAGE !== $hook && 'index.php' !== $hook ) {
+			return;
+		}
+		wp_enqueue_style( 'kanon-connector-admin', KANON_CONNECTOR_URL . 'assets/admin.css', array(), KANON_CONNECTOR_VERSION );
+		wp_enqueue_script( 'kanon-connector-admin', KANON_CONNECTOR_URL . 'assets/admin.js', array(), KANON_CONNECTOR_VERSION, true );
+		wp_localize_script(
+			'kanon-connector-admin',
+			'kanonConnectorAdmin',
+			array(
+				'copied' => __( 'Copied', 'kanon-connector' ),
+				'failed' => __( 'Copy failed. Select the text and copy it by hand.', 'kanon-connector' ),
+			)
+		);
+	}
+
+	/**
+	 * Current tab from the URL, limited to known tabs.
+	 */
+	private static function current_tab(): string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only tab switch.
+		$tab = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'status';
+
+		return array_key_exists( $tab, self::tabs() ) ? $tab : 'status';
+	}
+
+	/**
+	 * Page shell and tab dispatch.
+	 */
+	public static function render(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to view this page.', 'kanon-connector' ) );
+		}
+		$current = self::current_tab();
+		echo '<div class="wrap kanon-connector">';
+		echo '<h1>' . esc_html__( 'Kanon Connector', 'kanon-connector' ) . '</h1>';
+		self::flash();
+		echo '<nav class="nav-tab-wrapper">';
+		foreach ( self::tabs() as $key => $label ) {
+			printf(
+				'<a href="%1$s" class="nav-tab%2$s">%3$s</a>',
+				esc_url( self::page_url( $key ) ),
+				$key === $current ? ' nav-tab-active' : '',
+				esc_html( $label )
+			);
+		}
+		echo '</nav>';
+		switch ( $current ) {
+			case 'shipstation':
+				self::render_shipstation();
+				break;
+			case 'products':
+				self::render_products();
+				break;
+			case 'settings':
+				self::render_settings();
+				break;
+			default:
+				self::render_status();
+		}
+		echo '</div>';
+	}
+
+	/**
+	 * One-time message after a form post.
+	 */
+	private static function flash(): void {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only; value is matched against a fixed list.
+		$message = isset( $_GET['kanon-message'] ) ? sanitize_key( wp_unslash( $_GET['kanon-message'] ) ) : '';
+		$texts   = array(
+			'saved'   => __( 'Settings saved.', 'kanon-connector' ),
+			'queued'  => __( 'Product check started. Refresh this page in a minute to see the results.', 'kanon-connector' ),
+			'running' => __( 'A product check is already running.', 'kanon-connector' ),
+		);
+		if ( isset( $texts[ $message ] ) ) {
+			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( $texts[ $message ] ) . '</p></div>';
+		}
+	}
+
+	/**
+	 * Status badge.
+	 *
+	 * @param string $status pass, warn or fail.
+	 */
+	private static function badge( string $status ): string {
+		$labels = array(
+			Setup_Check::PASS => __( 'OK', 'kanon-connector' ),
+			Setup_Check::WARN => __( 'Check', 'kanon-connector' ),
+			Setup_Check::FAIL => __( 'Fix', 'kanon-connector' ),
+		);
+
+		return sprintf( '<span class="kanon-connector-badge is-%1$s">%2$s</span>', esc_attr( $status ), esc_html( $labels[ $status ] ?? $status ) );
+	}
+
+	/**
+	 * Status tab: the setup checklist and diagnostics.
+	 */
+	private static function render_status(): void {
+		$checks  = Setup_Check::run();
+		$summary = Setup_Check::summary( $checks );
+		echo '<p class="kanon-connector-lead">';
+		if ( 0 === $summary[ Setup_Check::FAIL ] && 0 === $summary[ Setup_Check::WARN ] ) {
+			esc_html_e( 'Everything Kanon needs is in place.', 'kanon-connector' );
+		} else {
+			esc_html_e( 'Some items need attention. Orders keep flowing to ShipStation while you work through them.', 'kanon-connector' );
+		}
+		echo '</p><table class="widefat striped kanon-connector-checks"><tbody>';
+		foreach ( $checks as $check ) {
+			echo '<tr><td class="kanon-connector-status">' . self::badge( $check['status'] ) . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- badge() escapes.
+			echo '<td><strong>' . esc_html( $check['label'] ) . '</strong><br>' . esc_html( $check['detail'] ) . '</td><td class="kanon-connector-action">';
+			if ( $check['url'] && Setup_Check::PASS !== $check['status'] ) {
+				echo '<a class="button" href="' . esc_url( $check['url'] ) . '">' . esc_html( $check['action'] ) . '</a>';
+			}
+			echo '</td></tr>';
+		}
+		echo '</tbody></table>';
+
+		echo '<h2>' . esc_html__( 'Diagnostics', 'kanon-connector' ) . '</h2>';
+		echo '<p>' . esc_html__( 'If Kanon support asks for diagnostics, copy this and send it. It contains versions and check results, and no keys or customer data.', 'kanon-connector' ) . '</p>';
+		echo '<textarea id="kanon-connector-diagnostics" class="large-text code" rows="8" readonly>' . esc_textarea( self::diagnostics( $checks ) ) . '</textarea>';
+		echo '<p><button type="button" class="button" data-kanon-copy="#kanon-connector-diagnostics">' . esc_html__( 'Copy diagnostics', 'kanon-connector' ) . '</button></p>';
+	}
+
+	/**
+	 * Diagnostics text: versions and check results only.
+	 *
+	 * @param array<int, array<string, string>> $checks Check results.
+	 */
+	private static function diagnostics( array $checks ): string {
+		$lines = array(
+			'Kanon Connector ' . KANON_CONNECTOR_VERSION,
+			'Site: ' . home_url(),
+			'WordPress ' . get_bloginfo( 'version' ) . ', PHP ' . PHP_VERSION . ', WooCommerce ' . ( defined( 'WC_VERSION' ) ? WC_VERSION : 'missing' ),
+			'ShipStation for WooCommerce ' . ( ShipStation::version() ?? 'missing' ),
+			'Update channel: ' . Settings::get( 'update_channel' ) . ', auto-update: ' . ( Updates::auto_update_enabled() ? 'on' : 'off' ),
+			'Stock lock: ' . ( Stock_Lock::enabled() ? 'on' : 'off' ),
+			'',
+		);
+		foreach ( $checks as $check ) {
+			$lines[] = strtoupper( $check['status'] ) . '  ' . $check['label'] . ': ' . $check['detail'];
+		}
+
+		return implode( "\n", $lines );
+	}
+
+	/**
+	 * ShipStation tab: what Kanon needs and where it lives. No keys are shown here.
+	 */
+	private static function render_shipstation(): void {
+		$last  = ShipStation::last_success();
+		$rates = ShipStation::checkout_rates();
+		echo '<h2>' . esc_html__( 'Connect this store to Kanon\'s ShipStation', 'kanon-connector' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Orders go straight from this store to Kanon\'s ShipStation account. Kanon needs four values, all shown on the ShipStation for WooCommerce settings page: Store URL, Consumer Key, Consumer Secret and Authentication Key.', 'kanon-connector' ) . '</p>';
+		echo '<table class="form-table"><tbody>';
+		echo '<tr><th scope="row">' . esc_html__( 'Store URL', 'kanon-connector' ) . '</th><td><code id="kanon-connector-store-url">' . esc_html( home_url() ) . '</code> ';
+		echo '<button type="button" class="button button-small" data-kanon-copy="#kanon-connector-store-url">' . esc_html__( 'Copy', 'kanon-connector' ) . '</button></td></tr>';
+		echo '<tr><th scope="row">' . esc_html__( 'Keys', 'kanon-connector' ) . '</th><td>';
+		if ( ShipStation::is_active() ) {
+			echo '<a class="button button-primary" href="' . esc_url( ShipStation::settings_url() ) . '">' . esc_html__( 'Open ShipStation credentials', 'kanon-connector' ) . '</a>';
+			echo '<p class="description">' . esc_html__( 'Send them to Kanon through a secure channel, never by plain email. Kanon Connector does not copy or store them.', 'kanon-connector' ) . '</p>';
+		} else {
+			esc_html_e( 'Install and activate ShipStation for WooCommerce first.', 'kanon-connector' );
+		}
+		echo '</td></tr>';
+		echo '<tr><th scope="row">' . esc_html__( 'Last connection', 'kanon-connector' ) . '</th><td>';
+		if ( null === $last ) {
+			esc_html_e( 'ShipStation has not connected yet.', 'kanon-connector' );
+		} else {
+			/* translators: %1$s: time since, %2$s: date and time. */
+			echo esc_html( sprintf( __( '%1$s ago (%2$s)', 'kanon-connector' ), human_time_diff( $last ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $last ) ) );
+		}
+		echo '</td></tr></tbody></table>';
+
+		echo '<h2>' . esc_html__( 'Checkout rates', 'kanon-connector' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Shipping prices at checkout come from ShipStation Checkout Rates. Kanon sets the services, the handling markup and the backup rate in ShipStation, so they are not changed here.', 'kanon-connector' ) . '</p>';
+		$rows = array(
+			'provisioned'  => __( 'Connected by Kanon in ShipStation', 'kanon-connector' ),
+			'enabled'      => __( '"Enable Checkout Rates at checkout" ticked', 'kanon-connector' ),
+			'zone_enabled' => __( '"ShipStation Rates" enabled in a shipping zone', 'kanon-connector' ),
+		);
+		echo '<ul class="kanon-connector-list">';
+		foreach ( $rows as $key => $label ) {
+			$state = $rates[ $key ];
+			echo '<li>' . self::badge( true === $state ? Setup_Check::PASS : ( null === $state ? Setup_Check::WARN : Setup_Check::FAIL ) ) . ' ' . esc_html( $label ) . '</li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- badge() escapes.
+		}
+		echo '</ul><p><a class="button" href="' . esc_url( ShipStation::zones_url() ) . '">' . esc_html__( 'Shipping zones', 'kanon-connector' ) . '</a> ';
+		echo '<a class="button" href="' . esc_url( ShipStation::settings_url() ) . '">' . esc_html__( 'ShipStation settings', 'kanon-connector' ) . '</a></p>';
+	}
+
+	/**
+	 * Product data tab.
+	 */
+	private static function render_products(): void {
+		$result  = Product_Audit::result();
+		$running = Product_Audit::is_running();
+		$labels  = Product_Audit::labels();
+		echo '<p>' . esc_html__( 'Checkout rates are worked out from each product\'s weight, and Kanon matches products by SKU. Products without these can show wrong rates or be picked wrongly.', 'kanon-connector' ) . '</p>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="kanon_connector_audit">';
+		wp_nonce_field( 'kanon_connector_audit' );
+		submit_button( $running ? __( 'Check running…', 'kanon-connector' ) : __( 'Check products now', 'kanon-connector' ), 'secondary', 'submit', false, $running ? array( 'disabled' => 'disabled' ) : array() );
+		echo '</form>';
+		if ( ! $result ) {
+			echo '<p>' . esc_html__( 'No check has finished yet. Checks also run daily.', 'kanon-connector' ) . '</p>';
+
+			return;
+		}
+
+		/* translators: %1$d: products checked, %2$s: time since. */
+		echo '<p>' . esc_html( sprintf( __( 'Checked %1$d shippable products %2$s ago.', 'kanon-connector' ), (int) $result['scanned'], human_time_diff( (int) $result['finished_at'] ) ) ) . '</p>';
+		echo '<ul class="kanon-connector-counts">';
+		foreach ( $labels as $key => $label ) {
+			printf( '<li><strong>%1$d</strong> %2$s</li>', (int) ( $result['counts'][ $key ] ?? 0 ), esc_html( $label ) );
+		}
+		echo '</ul>';
+		if ( empty( $result['issues'] ) ) {
+			echo '<p>' . esc_html__( 'Nothing to fix.', 'kanon-connector' ) . '</p>';
+
+			return;
+		}
+		$per_page = 100;
+		$total    = count( $result['issues'] );
+		$pages    = max( 1, (int) ceil( $total / $per_page ) );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only paging.
+		$paged  = isset( $_GET['paged'] ) ? min( $pages, max( 1, absint( $_GET['paged'] ) ) ) : 1;
+		$issues = array_slice( $result['issues'], ( $paged - 1 ) * $per_page, $per_page, true );
+		echo '<table class="widefat striped"><thead><tr><th>' . esc_html__( 'Product', 'kanon-connector' ) . '</th><th>' . esc_html__( 'SKU', 'kanon-connector' ) . '</th><th>' . esc_html__( 'Problems', 'kanon-connector' ) . '</th></tr></thead><tbody>';
+		foreach ( $issues as $id => $problems ) {
+			$product = wc_get_product( (int) $id );
+			if ( ! $product ) {
+				continue;
+			}
+			$edit_id = $product->is_type( 'variation' ) ? $product->get_parent_id() : $product->get_id();
+			$names   = array_map(
+				static function ( $problem ) use ( $labels ) {
+					return $labels[ $problem ] ?? $problem;
+				},
+				array_unique( (array) $problems )
+			);
+			// The variation's own SKU ("edit" context); "view" would show the parent's SKU in its place.
+			$sku  = (string) $product->get_sku( 'edit' );
+			$name = $product->get_name();
+			if ( $product->is_type( 'variation' ) && '' === wc_get_formatted_variation( $product, true, false ) ) {
+				/* translators: %1$s: parent product name, %2$d: variation ID. */
+				$name = sprintf( __( '%1$s, variation #%2$d', 'kanon-connector' ), $name, $product->get_id() );
+			}
+			printf(
+				'<tr><td><a href="%1$s">%2$s</a></td><td>%3$s</td><td>%4$s</td></tr>',
+				esc_url( (string) get_edit_post_link( $edit_id ) ),
+				esc_html( $name ),
+				'' === $sku ? '<span class="description">' . esc_html__( 'None', 'kanon-connector' ) . '</span>' : '<code>' . esc_html( $sku ) . '</code>',
+				esc_html( implode( ', ', $names ) )
+			);
+		}
+		echo '</tbody></table>';
+		if ( $pages > 1 ) {
+			echo '<p class="kanon-connector-pages">';
+			for ( $page = 1; $page <= $pages; $page++ ) {
+				if ( $page === $paged ) {
+					echo '<strong>' . (int) $page . '</strong> ';
+				} else {
+					echo '<a href="' . esc_url( add_query_arg( 'paged', $page, self::page_url( 'products' ) ) ) . '">' . (int) $page . '</a> ';
+				}
+			}
+			echo '</p>';
+		}
+		if ( ! empty( $result['truncated'] ) ) {
+			/* translators: %d: listed count. */
+			echo '<p>' . esc_html( sprintf( __( 'Showing the first %d products. Fix these and run the check again to see the rest.', 'kanon-connector' ), Product_Audit::MAX_LISTED ) ) . '</p>';
+		}
+	}
+
+	/**
+	 * Settings tab.
+	 */
+	private static function render_settings(): void {
+		$settings = Settings::all();
+		$admin    = Settings::current_user_is_admin();
+		if ( ! $admin ) {
+			echo '<div class="notice notice-info inline"><p>' . esc_html__( 'Stock, portal and update settings can only be changed by a site administrator.', 'kanon-connector' ) . '</p></div>';
+		}
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="kanon_connector_save">';
+		wp_nonce_field( 'kanon_connector_save' );
+		echo '<table class="form-table"><tbody>';
+
+		echo '<tr><th scope="row">' . esc_html__( 'Stock', 'kanon-connector' ) . '</th><td><label><input type="checkbox" name="fulfills_store" value="1"' . checked( $settings['fulfills_store'], true, false ) . disabled( ! $admin, true, false ) . '> ';
+		esc_html_e( 'Kanon fulfills this store: Kanon sets stock, and stock edits in wp-admin are ignored', 'kanon-connector' );
+		echo '</label><p class="description">' . esc_html__( 'A product you ship yourself can be exempted with "Not fulfilled by Kanon" in its Inventory tab. Orders, refunds and Kanon\'s updates still change stock.', 'kanon-connector' ) . '</p></td></tr>';
+
+		echo '<tr><th scope="row"><label for="kanon-contact">' . esc_html__( 'Contact email', 'kanon-connector' ) . '</label></th><td><input type="email" id="kanon-contact" class="regular-text" name="contact_email" value="' . esc_attr( $settings['contact_email'] ) . '" placeholder="' . esc_attr( (string) get_option( 'admin_email' ) ) . '">';
+		echo '<p class="description">' . esc_html__( 'Who gets Kanon Connector emails. Empty uses the site admin email.', 'kanon-connector' ) . '</p></td></tr>';
+
+		echo '<tr><th scope="row">' . esc_html__( 'Weekly email', 'kanon-connector' ) . '</th><td><label><input type="checkbox" name="weekly_email" value="1"' . checked( $settings['weekly_email'], true, false ) . '> ';
+		esc_html_e( 'Email a summary on Mondays when products are missing shipping data', 'kanon-connector' );
+		echo '</label></td></tr>';
+
+		echo '<tr><th scope="row"><label for="kanon-portal">' . esc_html__( 'Kanon portal', 'kanon-connector' ) . '</label></th><td><input type="url" id="kanon-portal" class="regular-text" name="portal_url" value="' . esc_attr( $settings['portal_url'] ) . '"' . disabled( ! $admin, true, false ) . '>';
+		if ( $settings['portal_url'] ) {
+			echo ' <a class="button" target="_blank" rel="noopener noreferrer" href="' . esc_url( $settings['portal_url'] ) . '">' . esc_html__( 'Open', 'kanon-connector' ) . '</a>';
+		}
+		echo '</td></tr>';
+
+		echo '<tr><th scope="row">' . esc_html__( 'Updates', 'kanon-connector' ) . '</th><td><label><input type="checkbox" name="auto_update" value="1"' . checked( Updates::auto_update_enabled(), true, false ) . disabled( ! current_user_can( 'update_plugins' ), true, false ) . '> ';
+		esc_html_e( 'Keep Kanon Connector updated automatically', 'kanon-connector' );
+		echo '</label><p class="description">' . esc_html__( 'Same switch as "Enable auto-updates" on the Plugins screen.', 'kanon-connector' ) . '</p>';
+		echo '<p><label for="kanon-channel">' . esc_html__( 'Release channel', 'kanon-connector' ) . '</label> <select id="kanon-channel" name="update_channel"' . disabled( ! $admin, true, false ) . '>';
+		echo '<option value="stable"' . selected( $settings['update_channel'], 'stable', false ) . '>' . esc_html__( 'Stable', 'kanon-connector' ) . '</option>';
+		echo '<option value="beta"' . selected( $settings['update_channel'], 'beta', false ) . '>' . esc_html__( 'Beta (Kanon test stores only)', 'kanon-connector' ) . '</option>';
+		echo '</select></p></td></tr>';
+
+		echo '</tbody></table>';
+		submit_button();
+		echo '</form>';
+	}
+
+	/**
+	 * Save settings.
+	 */
+	public static function handle_save(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to change these settings.', 'kanon-connector' ), 403 );
+		}
+		check_admin_referer( 'kanon_connector_save' );
+		$input = wp_unslash( $_POST ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each field is sanitized in Settings::save().
+		Settings::save( is_array( $input ) ? $input : array(), Settings::current_user_is_admin() );
+		if ( current_user_can( 'update_plugins' ) ) {
+			Updates::set_auto_update( ! empty( $input['auto_update'] ) );
+		}
+		wp_safe_redirect( add_query_arg( 'kanon-message', 'saved', self::page_url( 'settings' ) ) );
+		exit;
+	}
+
+	/**
+	 * Start a product check.
+	 */
+	public static function handle_audit(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to run this check.', 'kanon-connector' ), 403 );
+		}
+		check_admin_referer( 'kanon_connector_audit' );
+		$queued = Product_Audit::queue();
+		wp_safe_redirect( add_query_arg( 'kanon-message', $queued ? 'queued' : 'running', self::page_url( 'products' ) ) );
+		exit;
+	}
+
+	/**
+	 * Small dashboard widget for store managers.
+	 */
+	public static function dashboard_widget(): void {
+		if ( current_user_can( self::CAPABILITY ) ) {
+			wp_add_dashboard_widget( 'kanon_connector_status', __( 'Kanon fulfillment', 'kanon-connector' ), array( self::class, 'render_dashboard_widget' ) );
+		}
+	}
+
+	/**
+	 * Dashboard widget body.
+	 */
+	public static function render_dashboard_widget(): void {
+		$summary = Setup_Check::summary( Setup_Check::run() );
+		$result  = Product_Audit::result();
+		echo '<ul class="kanon-connector-list">';
+		if ( $summary[ Setup_Check::FAIL ] ) {
+			/* translators: %d: number of setup items. */
+			$text = sprintf( _n( '%d setup item to fix', '%d setup items to fix', $summary[ Setup_Check::FAIL ], 'kanon-connector' ), $summary[ Setup_Check::FAIL ] );
+		} elseif ( $summary[ Setup_Check::WARN ] ) {
+			/* translators: %d: number of setup items. */
+			$text = sprintf( _n( '%d setup item to check', '%d setup items to check', $summary[ Setup_Check::WARN ], 'kanon-connector' ), $summary[ Setup_Check::WARN ] );
+		} else {
+			$text = __( 'Setup complete', 'kanon-connector' );
+		}
+		echo '<li>' . self::badge( $summary[ Setup_Check::FAIL ] ? Setup_Check::FAIL : ( $summary[ Setup_Check::WARN ] ? Setup_Check::WARN : Setup_Check::PASS ) ) . ' ' . esc_html( $text ) . '</li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- badge() escapes.
+		if ( $result ) {
+			/* translators: %d: products. */
+			echo '<li>' . self::badge( $result['products'] ? Setup_Check::WARN : Setup_Check::PASS ) . ' ' . esc_html( sprintf( _n( '%d product needs shipping data', '%d products need shipping data', (int) $result['products'], 'kanon-connector' ), (int) $result['products'] ) ) . '</li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- badge() escapes.
+		}
+		echo '</ul><p><a href="' . esc_url( self::page_url() ) . '">' . esc_html__( 'Open Kanon Connector', 'kanon-connector' ) . '</a></p>';
+	}
+}

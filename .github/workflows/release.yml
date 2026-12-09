@@ -1,0 +1,55 @@
+# Publishes a release that Kanon Connector sites can update to.
+#
+# Push a tag that matches the plugin version, for example:
+#   git tag v1.0.1 && git push origin v1.0.1
+# Tags with a suffix (v1.1.0-beta.1) become GitHub pre-releases, which only beta-channel stores install.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the plugin version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          HEADER=$(grep -m1 -E '^\s*\*\s*Version:' kanon-connector.php | awk '{print $NF}')
+          CONSTANT=$(grep -m1 "KANON_CONNECTOR_VERSION'" kanon-connector.php | sed -E "s/.*'([^']+)'\);/\1/")
+          STABLE=$(grep -m1 '^Stable tag:' readme.txt | awk '{print $NF}')
+          echo "tag=$TAG header=$HEADER constant=$CONSTANT readme=$STABLE"
+          test "$TAG" = "$HEADER" && test "$TAG" = "$CONSTANT" && test "$TAG" = "$STABLE"
+
+      - name: Lint PHP
+        run: find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Build kanon-connector.zip
+        run: |
+          mkdir -p /tmp/stage/kanon-connector
+          rsync -a --exclude '.git*' --exclude '.github' --exclude 'bin' ./ /tmp/stage/kanon-connector/
+          (cd /tmp/stage && zip -qr "$GITHUB_WORKSPACE/kanon-connector.zip" kanon-connector)
+
+      - name: Sign kanon-connector.zip
+        env:
+          KANON_SIGNING_KEY: ${{ secrets.KANON_SIGNING_KEY }}
+        run: |
+          php bin/sign.php kanon-connector.zip > kanon-connector.zip.sig
+          # Prove the signature against the public key built into this release before publishing it.
+          PUB=$(grep -m1 "KANON_CONNECTOR_UPDATE_PUBLIC_KEY', '" kanon-connector.php | sed -E "s/.*', '([^']+)'.*/\1/")
+          php -r '$k=base64_decode($argv[1],true);$s=base64_decode(trim(file_get_contents("kanon-connector.zip.sig")),true);exit(sodium_crypto_sign_verify_detached($s,file_get_contents("kanon-connector.zip"),$k)?0:1);' "$PUB"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE=""
+          case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
+          gh release create "$TAG" kanon-connector.zip kanon-connector.zip.sig --title "$TAG" --generate-notes $PRERELEASE

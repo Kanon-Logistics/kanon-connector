@@ -1,0 +1,387 @@
+<?php
+/**
+ * Product data check.
+ *
+ * @package KanonConnector
+ */
+
+namespace KanonConnector;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Finds live products that would break checkout rates or fulfillment: no weight, no dimensions,
+ * no SKU, or a SKU used twice. Runs in the background through Action Scheduler (bundled with
+ * WooCommerce), one batch of products per action, so a large catalog never slows a page load.
+ *
+ * Batches walk products by ID ("after the last ID seen"), so products added or published during a
+ * run cannot shift the pages and be counted twice. Each run has an ID that is passed to its batch
+ * actions; a batch from an older or abandoned run exits without doing anything.
+ */
+final class Product_Audit {
+
+	const RESULT_OPTION   = 'kanon_connector_audit';
+	const RUN_OPTION      = 'kanon_connector_audit_run';
+	const GROUP           = 'kanon-connector';
+	const ACTION_START    = 'kanon_connector_audit_start';
+	const ACTION_DAILY    = 'kanon_connector_audit_daily';
+	const ACTION_BATCH    = 'kanon_connector_audit_batch';
+	const ACTION_EMAIL    = 'kanon_connector_weekly_email';
+	const BATCH_SIZE      = 100;
+	const MAX_LISTED      = 1000;
+	const STALE_RUN_HOURS = 6;
+
+	const WEIGHT     = 'missing_weight';
+	const DIMENSIONS = 'missing_dimensions';
+	const SKU        = 'missing_sku';
+	const DUPLICATE  = 'duplicate_sku';
+
+	/**
+	 * Register hooks.
+	 */
+	public static function boot(): void {
+		add_action( self::ACTION_START, array( self::class, 'start' ) );
+		add_action( self::ACTION_DAILY, array( self::class, 'start' ) );
+		add_action( self::ACTION_BATCH, array( self::class, 'run_batch' ) );
+		add_action( self::ACTION_EMAIL, array( self::class, 'send_weekly_email' ) );
+		add_action( 'admin_init', array( self::class, 'schedule' ) );
+	}
+
+	/**
+	 * Human label for each problem type.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function labels(): array {
+		return array(
+			self::WEIGHT     => __( 'No weight', 'kanon-connector' ),
+			self::DIMENSIONS => __( 'No dimensions', 'kanon-connector' ),
+			self::SKU        => __( 'No SKU', 'kanon-connector' ),
+			self::DUPLICATE  => __( 'Duplicate SKU', 'kanon-connector' ),
+		);
+	}
+
+	/**
+	 * Daily check and weekly email, scheduled once. Runs on admin_init only, so the storefront
+	 * pays nothing for it.
+	 */
+	public static function schedule(): void {
+		if ( ! function_exists( 'as_has_scheduled_action' ) || ! function_exists( 'as_schedule_recurring_action' ) ) {
+			return;
+		}
+		// The daily check has its own hook, so a pending one-off "check now" cannot stand in for it.
+		if ( ! as_has_scheduled_action( self::ACTION_DAILY, array(), self::GROUP ) ) {
+			as_schedule_recurring_action( time() + HOUR_IN_SECONDS, DAY_IN_SECONDS, self::ACTION_DAILY, array(), self::GROUP );
+		}
+		if ( ! as_has_scheduled_action( self::ACTION_EMAIL, array(), self::GROUP ) ) {
+			as_schedule_recurring_action( (int) strtotime( 'next monday 14:00 UTC' ), WEEK_IN_SECONDS, self::ACTION_EMAIL, array(), self::GROUP );
+		}
+	}
+
+	/**
+	 * Remove scheduled actions (deactivation and uninstall).
+	 */
+	public static function unschedule(): void {
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			foreach ( array( self::ACTION_START, self::ACTION_DAILY, self::ACTION_BATCH, self::ACTION_EMAIL ) as $hook ) {
+				as_unschedule_all_actions( $hook, null, self::GROUP );
+			}
+		}
+	}
+
+	/**
+	 * Queue a check now. Returns false when one is already running.
+	 */
+	public static function queue(): bool {
+		if ( self::is_running() ) {
+			return false;
+		}
+		if ( function_exists( 'as_enqueue_async_action' ) ) {
+			as_enqueue_async_action( self::ACTION_START, array(), self::GROUP, true );
+
+			return true;
+		}
+		// No Action Scheduler: run inline. Only reachable if WooCommerce is missing it.
+		self::start();
+		$run = get_option( self::RUN_OPTION );
+		while ( is_array( $run ) ) {
+			self::run_batch( (string) $run['id'] );
+			$run = get_option( self::RUN_OPTION );
+		}
+
+		return true;
+	}
+
+	/**
+	 * The current run, or null. A run older than STALE_RUN_HOURS is abandoned and cleared.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	private static function current_run(): ?array {
+		$run = get_option( self::RUN_OPTION );
+		if ( ! is_array( $run ) ) {
+			return null;
+		}
+		if ( (int) ( $run['started_at'] ?? 0 ) <= time() - self::STALE_RUN_HOURS * HOUR_IN_SECONDS ) {
+			delete_option( self::RUN_OPTION );
+
+			return null;
+		}
+
+		return $run;
+	}
+
+	/**
+	 * Whether a check is in progress.
+	 */
+	public static function is_running(): bool {
+		return null !== self::current_run();
+	}
+
+	/**
+	 * Start a fresh check.
+	 */
+	public static function start(): void {
+		if ( self::is_running() ) {
+			return;
+		}
+		$run = array(
+			'id'         => wp_generate_uuid4(),
+			'started_at' => time(),
+			'last_id'    => 0,
+			'scanned'    => 0,
+			'products'   => 0,
+			'counts'     => array_fill_keys( array_keys( self::labels() ), 0 ),
+			'issues'     => array(),
+		);
+		update_option( self::RUN_OPTION, $run, false );
+		self::next_batch( $run['id'] );
+	}
+
+	/**
+	 * Queue the next batch of a run.
+	 *
+	 * @param string $run_id Run ID.
+	 */
+	private static function next_batch( string $run_id ): void {
+		if ( function_exists( 'as_enqueue_async_action' ) ) {
+			as_enqueue_async_action( self::ACTION_BATCH, array( $run_id ), self::GROUP, true );
+		}
+	}
+
+	/**
+	 * Next page of live simple products and variations, by ID.
+	 *
+	 * @param int $after_id Last ID already checked.
+	 * @return int[]
+	 */
+	private static function next_ids( int $after_id ): array {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one indexed page per background batch.
+		$ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT ID FROM {$wpdb->posts} WHERE post_type IN ('product', 'product_variation') AND post_status = 'publish' AND ID > %d ORDER BY ID ASC LIMIT %d",
+				$after_id,
+				self::BATCH_SIZE
+			)
+		);
+
+		return array_map( 'intval', $ids );
+	}
+
+	/**
+	 * Check one page of products, then queue the next page or finish.
+	 *
+	 * @param string $run_id Run this batch belongs to.
+	 */
+	public static function run_batch( $run_id = '' ): void {
+		$run = self::current_run();
+		if ( null === $run || (string) $run_id !== (string) $run['id'] || ! function_exists( 'wc_get_product' ) ) {
+			return;
+		}
+
+		$ids = self::next_ids( (int) $run['last_id'] );
+		foreach ( $ids as $id ) {
+			$run['last_id'] = $id;
+			$product        = wc_get_product( $id );
+			if ( ! $product || ! $product->is_type( array( 'simple', 'variation' ) ) || ! self::in_scope( $product ) ) {
+				continue;
+			}
+			++$run['scanned'];
+			$problems = self::problems( $product );
+			if ( ! $problems ) {
+				continue;
+			}
+			++$run['products'];
+			foreach ( $problems as $problem ) {
+				++$run['counts'][ $problem ];
+			}
+			if ( count( $run['issues'] ) < self::MAX_LISTED ) {
+				$run['issues'][ $id ] = $problems;
+			}
+		}
+
+		if ( count( $ids ) === self::BATCH_SIZE ) {
+			if ( ! update_option( self::RUN_OPTION, $run, false ) ) {
+				// The progress could not be saved, so the next batch would repeat this one forever. Stop here.
+				delete_option( self::RUN_OPTION );
+
+				return;
+			}
+			self::next_batch( (string) $run['id'] );
+
+			return;
+		}
+
+		self::finish( $run );
+	}
+
+	/**
+	 * Whether a product is checked at all: shippable, and for a variation, a live parent.
+	 * Disabled variations are stored as "private" and are never reached by the query above.
+	 *
+	 * @param \WC_Product $product Product or variation.
+	 */
+	public static function in_scope( \WC_Product $product ): bool {
+		if ( $product->is_type( 'variation' ) ) {
+			$parent = wc_get_product( $product->get_parent_id() );
+			if ( ! $parent || 'publish' !== $parent->get_status() ) {
+				return false;
+			}
+		}
+
+		return $product->needs_shipping();
+	}
+
+	/**
+	 * Problems with one in-scope product, as problem keys (duplicates are found separately).
+	 *
+	 * Weight and dimensions use WooCommerce's "view" context, where a variation inherits its
+	 * parent's values; that is what ShipStation receives, so an inherited value counts. The SKU
+	 * uses the "edit" context: a variation without its own SKU would otherwise show its parent's,
+	 * and every such variation would look like the same item to Kanon.
+	 *
+	 * @param \WC_Product $product Product or variation.
+	 * @return string[]
+	 */
+	public static function problems( \WC_Product $product ): array {
+		$problems = array();
+		if ( (float) $product->get_weight() <= 0 ) {
+			$problems[] = self::WEIGHT;
+		}
+		if ( (float) $product->get_length() <= 0 || (float) $product->get_width() <= 0 || (float) $product->get_height() <= 0 ) {
+			$problems[] = self::DIMENSIONS;
+		}
+		if ( '' === (string) $product->get_sku( 'edit' ) ) {
+			$problems[] = self::SKU;
+		}
+
+		return $problems;
+	}
+
+	/**
+	 * Live products whose own SKU is shared with another live product, found in one query.
+	 *
+	 * @return int[]
+	 */
+	private static function duplicate_sku_ids(): array {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- once per finished run.
+		// The _sku meta is the source of truth. WooCommerce's lookup table misses SKUs that import
+		// tools write straight to the database, which is exactly how duplicates usually appear.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- once per finished run.
+		$ids = $wpdb->get_col(
+			"SELECT m.post_id FROM {$wpdb->postmeta} m
+			JOIN {$wpdb->posts} p ON p.ID = m.post_id AND p.post_status = 'publish' AND p.post_type IN ('product', 'product_variation')
+			JOIN (
+				SELECT m2.meta_value AS sku FROM {$wpdb->postmeta} m2
+				JOIN {$wpdb->posts} p2 ON p2.ID = m2.post_id AND p2.post_status = 'publish' AND p2.post_type IN ('product', 'product_variation')
+				WHERE m2.meta_key = '_sku' AND m2.meta_value <> '' GROUP BY m2.meta_value HAVING COUNT(*) > 1
+			) d ON d.sku = m.meta_value
+			WHERE m.meta_key = '_sku'"
+		);
+
+		return array_map( 'intval', $ids );
+	}
+
+	/**
+	 * Add duplicate SKUs, store the finished result and clear the run.
+	 *
+	 * @param array<string, mixed> $run Run state.
+	 */
+	private static function finish( array $run ): void {
+		foreach ( self::duplicate_sku_ids() as $id ) {
+			$product = wc_get_product( $id );
+			if ( ! $product || ! $product->is_type( array( 'simple', 'variation' ) ) || ! self::in_scope( $product ) ) {
+				continue;
+			}
+			++$run['counts'][ self::DUPLICATE ];
+			if ( ! self::problems( $product ) ) {
+				++$run['products'];
+			}
+			if ( isset( $run['issues'][ $id ] ) ) {
+				$run['issues'][ $id ][] = self::DUPLICATE;
+			} elseif ( count( $run['issues'] ) < self::MAX_LISTED ) {
+				$run['issues'][ $id ] = array( self::DUPLICATE );
+			}
+		}
+		ksort( $run['issues'] );
+
+		update_option(
+			self::RESULT_OPTION,
+			array(
+				'finished_at' => time(),
+				'scanned'     => (int) $run['scanned'],
+				'products'    => (int) $run['products'],
+				'counts'      => $run['counts'],
+				'issues'      => $run['issues'],
+				'truncated'   => (int) $run['products'] > count( $run['issues'] ),
+			),
+			false
+		);
+		delete_option( self::RUN_OPTION );
+	}
+
+	/**
+	 * Last finished result, or null if no check has finished yet.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	public static function result(): ?array {
+		$result = get_option( self::RESULT_OPTION );
+
+		return is_array( $result ) ? $result : null;
+	}
+
+	/**
+	 * Weekly email to the store contact when products need attention.
+	 */
+	public static function send_weekly_email(): void {
+		$result = self::result();
+		if ( ! Settings::get( 'weekly_email' ) || ! $result || 0 === (int) $result['products'] ) {
+			return;
+		}
+
+		$lines = array();
+		foreach ( self::labels() as $key => $label ) {
+			if ( ! empty( $result['counts'][ $key ] ) ) {
+				$lines[] = sprintf( '- %s: %d', $label, (int) $result['counts'][ $key ] );
+			}
+		}
+		$count   = (int) $result['products'];
+		$subject = sprintf(
+			/* translators: %1$s: site name, %2$d: number of products. */
+			_n( '[%1$s] %2$d product needs shipping details for Kanon fulfillment', '[%1$s] %2$d products need shipping details for Kanon fulfillment', $count, 'kanon-connector' ),
+			wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ),
+			$count
+		);
+		$body = sprintf(
+			/* translators: %1$s: list of problems, %2$s: admin URL. */
+			__( "Kanon Connector found products that can show wrong shipping rates at checkout or cannot be fulfilled correctly:\n\n%1\$s\n\nSee the list and fix them here:\n%2\$s\n", 'kanon-connector' ),
+			implode( "\n", $lines ),
+			Admin::page_url( 'products' )
+		);
+
+		wp_mail( Settings::notice_email(), $subject, $body );
+	}
+}
