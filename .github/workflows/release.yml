@@ -22,7 +22,8 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           HEADER=$(grep -m1 -E '^\s*\*\s*Version:' kanon-connector.php | awk '{print $NF}')
-          CONSTANT=$(grep -m1 "KANON_CONNECTOR_VERSION'" kanon-connector.php | sed -E "s/.*'([^']+)'\);/\1/")
+          # The define has a space before ");" (WordPress style), so allow spaces there.
+          CONSTANT=$(grep -m1 "KANON_CONNECTOR_VERSION'" kanon-connector.php | sed -E "s/.*'([^']+)'[[:space:]]*\);.*/\1/")
           STABLE=$(grep -m1 '^Stable tag:' readme.txt | awk '{print $NF}')
           echo "tag=$TAG header=$HEADER constant=$CONSTANT readme=$STABLE"
           test "$TAG" = "$HEADER" && test "$TAG" = "$CONSTANT" && test "$TAG" = "$STABLE"

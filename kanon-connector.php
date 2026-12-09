@@ -3,7 +3,7 @@
  * Plugin Name:          Kanon Connector
  * Plugin URI:           https://kanonlogistics.com
  * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: ShipStation setup checks, checkout rate order, product data checks, and stock protection for products Kanon fulfills.
- * Version:              1.1.0
+ * Version:              1.1.0-beta.1
  * Author:               Kanon Logistics
  * Author URI:           https://kanonlogistics.com
  * License:              GPL-2.0-or-later
@@ -21,29 +21,29 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'KANON_CONNECTOR_VERSION', '1.1.0' );
+define( 'KANON_CONNECTOR_VERSION', '1.1.0-beta.1' );
 define( 'KANON_CONNECTOR_FILE', __FILE__ );
 define( 'KANON_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'KANON_CONNECTOR_URL', plugin_dir_url( __FILE__ ) );
 define( 'KANON_CONNECTOR_BASENAME', plugin_basename( __FILE__ ) );
 
 /*
- * Where updates come from: the URL of the public GitHub repository that holds release zips
- * (for example https://github.com/your-org/kanon-connector-releases/). Each GitHub release needs a
- * tag such as v1.0.1 and an attached asset named kanon-connector.zip. Leave empty to turn updates off.
+ * Where updates come from: the public GitHub repository whose releases carry kanon-connector.zip
+ * and its .sig. Each release needs a tag such as v1.0.1. The owner's spelling must match GitHub's
+ * (Kanon-Logistics), because download URLs are checked against it. Empty turns updates off.
  * A site can override it by defining KANON_CONNECTOR_UPDATE_REPO in wp-config.php.
  */
 if ( ! defined( 'KANON_CONNECTOR_UPDATE_REPO' ) ) {
-	define( 'KANON_CONNECTOR_UPDATE_REPO', '' );
+	define( 'KANON_CONNECTOR_UPDATE_REPO', 'https://github.com/Kanon-Logistics/kanon-connector' );
 }
 
 /*
- * Ed25519 public key (base64) that every release zip must be signed with. Generate the key pair once
- * with bin/keygen.php; keep the private key only in the release repository's secrets. Updates stay
- * off until both this key and the repository URL are set.
+ * Ed25519 public key (base64) that every release zip must be signed with. Made with bin/keygen.php
+ * on Dec 9 2026. The private key lives only in the repository's KANON_SIGNING_KEY Actions secret
+ * and Sean's password manager. Updates stay off unless both this key and the repository URL are set.
  */
 if ( ! defined( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY' ) ) {
-	define( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY', '' );
+	define( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY', 'ewDXIVtGoeKs8x2uC+mtHglXvilpls4T3ZGwTgbSxTw=' );
 }
 
 require_once KANON_CONNECTOR_DIR . 'includes/class-settings.php';
