@@ -2,8 +2,8 @@
 /**
  * Plugin Name:          Kanon Connector
  * Plugin URI:           https://kanonlogistics.com
- * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: ShipStation setup checks, checkout rate order, product data checks, and stock protection for products Kanon fulfills.
- * Version:              1.1.0-beta.1
+ * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: one-code Kanon Hub connection, ShipStation setup checks, checkout rate order, product data checks, and stock protection for products Kanon fulfills.
+ * Version:              1.2.0-beta.1
  * Author:               Kanon Logistics
  * Author URI:           https://kanonlogistics.com
  * License:              GPL-2.0-or-later
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'KANON_CONNECTOR_VERSION', '1.1.0-beta.1' );
+define( 'KANON_CONNECTOR_VERSION', '1.2.0-beta.1' );
 define( 'KANON_CONNECTOR_FILE', __FILE__ );
 define( 'KANON_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'KANON_CONNECTOR_URL', plugin_dir_url( __FILE__ ) );
@@ -46,12 +46,21 @@ if ( ! defined( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY' ) ) {
 	define( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY', 'ewDXIVtGoeKs8x2uC+mtHglXvilpls4T3ZGwTgbSxTw=' );
 }
 
+/*
+ * The Kanon Hub, which receives the store's WooCommerce key when the store connects with a code.
+ * A site can override it by defining KANON_CONNECTOR_HUB_URL in wp-config.php (for example for testing).
+ */
+if ( ! defined( 'KANON_CONNECTOR_HUB_URL' ) ) {
+	define( 'KANON_CONNECTOR_HUB_URL', 'https://hub.kanonlogistics.com' );
+}
+
 require_once KANON_CONNECTOR_DIR . 'includes/class-settings.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-shipstation.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-setup-check.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-product-audit.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-stock-lock.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-rate-order.php';
+require_once KANON_CONNECTOR_DIR . 'includes/class-hub-connection.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-updates.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-admin.php';
 require_once KANON_CONNECTOR_DIR . 'includes/class-plugin.php';

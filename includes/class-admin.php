@@ -10,7 +10,7 @@ namespace KanonConnector;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * WooCommerce > Kanon, with four tabs: Status, ShipStation, Product data and Settings. Every screen
+ * WooCommerce > Kanon, with five tabs: Status, Kanon Hub, ShipStation, Product data and Settings. Every screen
  * and form needs the manage_woocommerce capability, and every form carries a nonce.
  */
 final class Admin {
@@ -26,6 +26,8 @@ final class Admin {
 		add_action( 'admin_post_kanon_connector_save', array( self::class, 'handle_save' ) );
 		add_action( 'admin_post_kanon_connector_audit', array( self::class, 'handle_audit' ) );
 		add_action( 'admin_post_kanon_connector_rates', array( self::class, 'handle_rates' ) );
+		add_action( 'admin_post_kanon_connector_hub_connect', array( self::class, 'handle_hub_connect' ) );
+		add_action( 'admin_post_kanon_connector_hub_disconnect', array( self::class, 'handle_hub_disconnect' ) );
 		add_action( 'admin_enqueue_scripts', array( self::class, 'assets' ) );
 		add_action( 'wp_dashboard_setup', array( self::class, 'dashboard_widget' ) );
 		add_filter( 'plugin_action_links_' . KANON_CONNECTOR_BASENAME, array( self::class, 'action_links' ) );
@@ -54,6 +56,7 @@ final class Admin {
 	private static function tabs(): array {
 		return array(
 			'status'      => __( 'Status', 'kanon-connector' ),
+			'hub'         => __( 'Kanon Hub', 'kanon-connector' ),
 			'shipstation' => __( 'ShipStation', 'kanon-connector' ),
 			'products'    => __( 'Product data', 'kanon-connector' ),
 			'settings'    => __( 'Settings', 'kanon-connector' ),
@@ -132,6 +135,9 @@ final class Admin {
 		}
 		echo '</nav>';
 		switch ( $current ) {
+			case 'hub':
+				self::render_hub();
+				break;
 			case 'shipstation':
 				self::render_shipstation();
 				break;
@@ -159,6 +165,9 @@ final class Admin {
 			'running' => __( 'A product check is already running.', 'kanon-connector' ),
 			'rates'   => __( 'Rate order saved. Shoppers see it the next time their checkout refreshes.', 'kanon-connector' ),
 			'reset'   => __( 'Rate order cleared. Checkout shows ShipStation\'s order again.', 'kanon-connector' ),
+			'badcode' => __( 'That is not a Kanon connection code. It looks like KANON-ABCD-EFGH-JKLM-NPQR.', 'kanon-connector' ),
+			'nohub'   => __( 'This build has no Kanon Hub address. Contact Kanon support.', 'kanon-connector' ),
+			'removed' => __( 'Disconnected. The Kanon Hub no longer has access to this store. Checkout and ShipStation keep working.', 'kanon-connector' ),
 		);
 		if ( isset( $texts[ $message ] ) ) {
 			echo '<div class="notice notice-success is-dismissible"><p>' . esc_html( $texts[ $message ] ) . '</p></div>';
@@ -223,6 +232,7 @@ final class Admin {
 			'Update channel: ' . Settings::get( 'update_channel' ) . ', auto-update: ' . ( Updates::auto_update_enabled() ? 'on' : 'off' ),
 			'Stock lock: ' . ( Stock_Lock::enabled() ? 'on' : 'off' ),
 			'Rate order: ' . self::rate_order_summary(),
+			'Kanon Hub: ' . ( Hub_Connection::keys() ? 'connected' : 'not connected' ),
 			'',
 		);
 		foreach ( $checks as $check ) {
@@ -230,6 +240,107 @@ final class Admin {
 		}
 
 		return implode( "\n", $lines );
+	}
+
+	/**
+	 * Kanon Hub tab: connect with a one-time code, or disconnect. No key is ever shown.
+	 */
+	private static function render_hub(): void {
+		// Back from WooCommerce's approval screen. Our own nonce rides in the return URL, so a forged link cannot delete keys.
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- the kanon-connect value is the nonce, checked here.
+		$returned = isset( $_GET['kanon-connect'] ) ? sanitize_text_field( wp_unslash( $_GET['kanon-connect'] ) ) : '';
+		$success  = isset( $_GET['success'] ) ? sanitize_key( wp_unslash( $_GET['success'] ) ) : '';
+		// phpcs:enable
+		if ( '' !== $returned && wp_verify_nonce( $returned, 'kanon_connector_hub_return' ) ) {
+			if ( '1' === $success && Hub_Connection::keys() ) {
+				Hub_Connection::remove_older();
+				echo '<div class="notice notice-success"><p>' . esc_html__( 'Connected. Kanon is now importing your products and orders; this can take a few minutes.', 'kanon-connector' ) . '</p></div>';
+			} else {
+				echo '<div class="notice notice-warning"><p>' . esc_html__( 'Not connected: access was not approved. Nothing was changed.', 'kanon-connector' ) . '</p></div>';
+			}
+		}
+
+		$keys = Hub_Connection::keys();
+		echo '<p class="kanon-connector-lead">' . esc_html__( 'The Kanon Hub reads your products and orders and keeps stock in step with Kanon\'s warehouse. Checkout and ShipStation do not depend on it.', 'kanon-connector' ) . '</p>';
+
+		if ( $keys ) {
+			$key  = $keys[0];
+			$date = preg_match( '/\((\d{4}-\d{2}-\d{2})/', $key['description'], $m ) ? $m[1] : '';
+			echo '<table class="widefat striped kanon-connector-checks"><tbody><tr><td class="kanon-connector-status">' . self::badge( Setup_Check::PASS ) . '</td><td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- badge() escapes.
+			echo '<strong>' . esc_html__( 'Connected to the Kanon Hub', 'kanon-connector' ) . '</strong><br>';
+			echo esc_html(
+				sprintf(
+					/* translators: 1: last 7 characters of the key, 2: date created, 3: last used, 4: access level */
+					__( 'WooCommerce API key ending %1$s, created %2$s, last used %3$s. Access: %4$s.', 'kanon-connector' ),
+					$key['truncated_key'],
+					$date ? $date : __( 'unknown', 'kanon-connector' ),
+					$key['last_access'] ? $key['last_access'] : __( 'not yet', 'kanon-connector' ),
+					'read_write' === $key['permissions'] ? __( 'read and write', 'kanon-connector' ) : $key['permissions']
+				)
+			);
+			echo '</td></tr></tbody></table>';
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" onsubmit="return confirm(this.dataset.confirm);" data-confirm="' . esc_attr__( 'Disconnect from the Kanon Hub? Kanon stops seeing new orders and cannot update stock until you connect again.', 'kanon-connector' ) . '">';
+			echo '<input type="hidden" name="action" value="kanon_connector_hub_disconnect">';
+			wp_nonce_field( 'kanon_connector_hub_disconnect' );
+			submit_button( __( 'Disconnect', 'kanon-connector' ), 'secondary', 'submit', false );
+			echo '</form>';
+			echo '<h2>' . esc_html__( 'Connect again', 'kanon-connector' ) . '</h2>';
+			echo '<p>' . esc_html__( 'Only needed if Kanon asks. A new code replaces the current key.', 'kanon-connector' ) . '</p>';
+		} else {
+			echo '<h2>' . esc_html__( 'Connect to the Kanon Hub', 'kanon-connector' ) . '</h2>';
+			echo '<ol class="kanon-connector-steps">';
+			echo '<li>' . esc_html__( 'Enter the connection code Kanon sent you.', 'kanon-connector' ) . '</li>';
+			echo '<li>' . esc_html__( 'WooCommerce asks you to approve Read/Write access for Kanon Logistics. Click Approve.', 'kanon-connector' ) . '</li>';
+			echo '<li>' . esc_html__( 'You come back here. WooCommerce sends the key straight to Kanon; nobody needs to copy it.', 'kanon-connector' ) . '</li>';
+			echo '</ol>';
+		}
+
+		if ( null === Hub_Connection::hub_url() ) {
+			echo '<div class="notice notice-error inline"><p>' . esc_html__( 'This build has no Kanon Hub address. Contact Kanon support.', 'kanon-connector' ) . '</p></div>';
+			return;
+		}
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="kanon_connector_hub_connect">';
+		wp_nonce_field( 'kanon_connector_hub_connect' );
+		echo '<p><label for="kanon-connector-code">' . esc_html__( 'Connection code', 'kanon-connector' ) . '</label><br>';
+		echo '<input type="text" id="kanon-connector-code" name="kanon_code" class="regular-text code" autocomplete="off" spellcheck="false" placeholder="KANON-XXXX-XXXX-XXXX-XXXX" required></p>';
+		submit_button( $keys ? __( 'Connect again', 'kanon-connector' ) : __( 'Connect to Kanon Hub', 'kanon-connector' ), 'primary', 'submit', false );
+		echo '<p class="description">' . esc_html__( 'A code works once and expires after 24 hours. If it has expired, ask Kanon for a new one.', 'kanon-connector' ) . '</p>';
+		echo '</form>';
+	}
+
+	/**
+	 * Send the user to WooCommerce's approval screen for this code.
+	 */
+	public static function handle_hub_connect(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to change these settings.', 'kanon-connector' ), 403 );
+		}
+		check_admin_referer( 'kanon_connector_hub_connect' );
+		$code = Hub_Connection::normalize_code( isset( $_POST['kanon_code'] ) ? sanitize_text_field( wp_unslash( $_POST['kanon_code'] ) ) : '' );
+		if ( null === Hub_Connection::hub_url() ) {
+			wp_safe_redirect( add_query_arg( 'kanon-message', 'nohub', self::page_url( 'hub' ) ) );
+			exit;
+		}
+		if ( null === $code ) {
+			wp_safe_redirect( add_query_arg( 'kanon-message', 'badcode', self::page_url( 'hub' ) ) );
+			exit;
+		}
+		wp_safe_redirect( Hub_Connection::authorize_url( $code ) );
+		exit;
+	}
+
+	/**
+	 * Delete Kanon's WooCommerce keys.
+	 */
+	public static function handle_hub_disconnect(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to change these settings.', 'kanon-connector' ), 403 );
+		}
+		check_admin_referer( 'kanon_connector_hub_disconnect' );
+		Hub_Connection::disconnect();
+		wp_safe_redirect( add_query_arg( 'kanon-message', 'removed', self::page_url( 'hub' ) ) );
+		exit;
 	}
 
 	/**
