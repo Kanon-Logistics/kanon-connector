@@ -31,6 +31,9 @@ final class Product_Audit {
 	const MAX_LISTED      = 1000;
 	const STALE_RUN_HOURS = 6;
 
+	/** A run with no finished batch for this long is abandoned, so a lost batch cannot block checks for hours. */
+	const IDLE_RUN_MINUTES = 30;
+
 	const WEIGHT     = 'missing_weight';
 	const DIMENSIONS = 'missing_dimensions';
 	const SKU        = 'missing_sku';
@@ -113,7 +116,8 @@ final class Product_Audit {
 	}
 
 	/**
-	 * The current run, or null. A run older than STALE_RUN_HOURS is abandoned and cleared.
+	 * The current run, or null. A run older than STALE_RUN_HOURS, or with no progress for
+	 * IDLE_RUN_MINUTES, is abandoned and cleared.
 	 *
 	 * @return array<string, mixed>|null
 	 */
@@ -122,7 +126,9 @@ final class Product_Audit {
 		if ( ! is_array( $run ) ) {
 			return null;
 		}
-		if ( (int) ( $run['started_at'] ?? 0 ) <= time() - self::STALE_RUN_HOURS * HOUR_IN_SECONDS ) {
+		$started = (int) ( $run['started_at'] ?? 0 );
+		$touched = (int) ( $run['touched_at'] ?? $started );
+		if ( $started <= time() - self::STALE_RUN_HOURS * HOUR_IN_SECONDS || $touched <= time() - self::IDLE_RUN_MINUTES * MINUTE_IN_SECONDS ) {
 			delete_option( self::RUN_OPTION );
 
 			return null;
@@ -148,6 +154,7 @@ final class Product_Audit {
 		$run = array(
 			'id'         => wp_generate_uuid4(),
 			'started_at' => time(),
+			'touched_at' => time(),
 			'last_id'    => 0,
 			'scanned'    => 0,
 			'products'   => 0,
@@ -165,7 +172,10 @@ final class Product_Audit {
 	 */
 	private static function next_batch( string $run_id ): void {
 		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::ACTION_BATCH, array( $run_id ), self::GROUP, true );
+			// Not "unique": Action Scheduler refuses a unique action while one with the same hook is
+			// pending or running, and the batch queuing this one is still running. That silently stopped
+			// every check after the first page. The run ID check in run_batch() drops stray batches.
+			as_enqueue_async_action( self::ACTION_BATCH, array( $run_id ), self::GROUP );
 		}
 	}
 
@@ -222,6 +232,7 @@ final class Product_Audit {
 		}
 
 		if ( count( $ids ) === self::BATCH_SIZE ) {
+			$run['touched_at'] = time();
 			if ( ! update_option( self::RUN_OPTION, $run, false ) ) {
 				// The progress could not be saved, so the next batch would repeat this one forever. Stop here.
 				delete_option( self::RUN_OPTION );

@@ -3,7 +3,7 @@
  * Plugin Name:          Kanon Connector
  * Plugin URI:           https://kanonlogistics.com
  * Description:          Connects a WooCommerce store to Kanon Logistics fulfillment: one-code Kanon Hub connection, ShipStation setup checks, checkout rate order, product data checks, and stock protection for products Kanon fulfills.
- * Version:              1.2.0-beta.2
+ * Version:              1.2.0-beta.3
  * Author:               Kanon Logistics
  * Author URI:           https://kanonlogistics.com
  * License:              GPL-2.0-or-later
@@ -21,7 +21,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'KANON_CONNECTOR_VERSION', '1.2.0-beta.2' );
+define( 'KANON_CONNECTOR_VERSION', '1.2.0-beta.3' );
 define( 'KANON_CONNECTOR_FILE', __FILE__ );
 define( 'KANON_CONNECTOR_DIR', plugin_dir_path( __FILE__ ) );
 define( 'KANON_CONNECTOR_URL', plugin_dir_url( __FILE__ ) );
