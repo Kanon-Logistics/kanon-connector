@@ -3,7 +3,7 @@ Contributors: kanonlogistics
 Requires at least: 7.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0-beta.5
+Stable tag: 1.2.0
 License: GPLv2 or later
 
 Connects a WooCommerce store to Kanon Logistics fulfillment.
@@ -23,6 +23,7 @@ Kanon Connector adds nothing to the storefront. At checkout it only reorders Shi
 == Changelog ==
 
 = 1.2.0 =
+* Updates: new versions install from Dashboard > Updates like any other plugin, and every download is checked against Kanon's signature before it is installed.
 * Kanon Hub tab: connect to the Kanon Hub with a one-time code and WooCommerce's approval screen, see the key's last use, and disconnect.
 * Kanon icon on WordPress update screens and on the Kanon page.
 * Fix: the product data check stopped after the first 100 products and showed "Check running" for hours. A check that stops making progress is now cleared after 30 minutes.
