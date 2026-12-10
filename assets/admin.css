@@ -29,3 +29,15 @@
 .kanon-connector-title img {
 	border-radius: 4px;
 }
+
+/* Running product check. */
+.kanon-connector-progress progress {
+	width: 100%;
+	max-width: 480px;
+	height: 14px;
+	accent-color: #485425;
+}
+
+.kanon-connector-progress p {
+	margin-top: 4px;
+}

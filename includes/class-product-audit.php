@@ -100,7 +100,8 @@ final class Product_Audit {
 			return false;
 		}
 		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::ACTION_START, array(), self::GROUP, true );
+			// Start the run now (one count query) so the page shows progress straight away; the batches run in the background.
+			self::start();
 
 			return true;
 		}
@@ -156,6 +157,8 @@ final class Product_Audit {
 			'started_at' => time(),
 			'touched_at' => time(),
 			'last_id'    => 0,
+			'total'      => self::count_ids(),
+			'seen'       => 0,
 			'scanned'    => 0,
 			'products'   => 0,
 			'counts'     => array_fill_keys( array_keys( self::labels() ), 0 ),
@@ -177,6 +180,34 @@ final class Product_Audit {
 			// every check after the first page. The run ID check in run_batch() drops stray batches.
 			as_enqueue_async_action( self::ACTION_BATCH, array( $run_id ), self::GROUP );
 		}
+	}
+
+	/**
+	 * How many live products and variations a run walks, for the progress bar.
+	 */
+	private static function count_ids(): int {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- once per run.
+		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type IN ('product', 'product_variation') AND post_status = 'publish'" );
+	}
+
+	/**
+	 * Progress of the running check, or null when none is running.
+	 *
+	 * @return array{seen: int, total: int}|null
+	 */
+	public static function progress(): ?array {
+		$run = self::current_run();
+		if ( null === $run ) {
+			return null;
+		}
+		$seen  = (int) ( $run['seen'] ?? 0 );
+		$total = max( $seen, (int) ( $run['total'] ?? 0 ) );
+
+		return array(
+			'seen'  => $seen,
+			'total' => $total,
+		);
 	}
 
 	/**
@@ -210,7 +241,8 @@ final class Product_Audit {
 			return;
 		}
 
-		$ids = self::next_ids( (int) $run['last_id'] );
+		$ids         = self::next_ids( (int) $run['last_id'] );
+		$run['seen'] = (int) ( $run['seen'] ?? 0 ) + count( $ids );
 		foreach ( $ids as $id ) {
 			$run['last_id'] = $id;
 			$product        = wc_get_product( $id );

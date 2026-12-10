@@ -462,8 +462,24 @@ final class Admin {
 		wp_nonce_field( 'kanon_connector_audit' );
 		submit_button( $running ? __( 'Check running…', 'kanon-connector' ) : __( 'Check products now', 'kanon-connector' ), 'secondary', 'submit', false, $running ? array( 'disabled' => 'disabled' ) : array() );
 		echo '</form>';
+		$progress = Product_Audit::progress();
+		if ( $progress ) {
+			// data-kanon-refresh: admin.js reloads the page every few seconds until the check is done.
+			echo '<div class="kanon-connector-progress" data-kanon-refresh="4">';
+			printf( '<progress max="%1$d" value="%2$d"></progress>', max( 1, $progress['total'] ), $progress['seen'] );
+			echo '<p>' . esc_html(
+				sprintf(
+					/* translators: %1$d: products checked so far, %2$d: products to check. */
+					__( 'Checking products: %1$d of %2$d. This page updates by itself.', 'kanon-connector' ),
+					$progress['seen'],
+					$progress['total']
+				)
+			) . ( $result ? ' ' . esc_html__( 'The results below are from the last finished check.', 'kanon-connector' ) : '' ) . '</p></div>';
+		}
 		if ( ! $result ) {
-			echo '<p>' . esc_html__( 'No check has finished yet. Checks also run daily.', 'kanon-connector' ) . '</p>';
+			if ( ! $progress ) {
+				echo '<p>' . esc_html__( 'No check has finished yet. Checks also run daily.', 'kanon-connector' ) . '</p>';
+			}
 
 			return;
 		}

@@ -60,4 +60,17 @@
 		}
 		button.focus();
 	} );
+
+	/**
+	 * A running product check: reload every few seconds so the progress bar moves, dropping the
+	 * one-time "check started" message from the URL.
+	 */
+	var live = document.querySelector( '[data-kanon-refresh]' );
+	if ( live ) {
+		window.setTimeout( function () {
+			var url = new URL( window.location.href );
+			url.searchParams.delete( 'kanon-message' );
+			window.location.replace( url.toString() );
+		}, 1000 * ( parseInt( live.getAttribute( 'data-kanon-refresh' ), 10 ) || 4 ) );
+	}
 }() );

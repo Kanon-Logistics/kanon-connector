@@ -28,7 +28,7 @@ final class Setup_Check {
 	 * @return array<int, array{id: string, status: string, label: string, detail: string, url: string, action: string}>
 	 */
 	public static function run(): array {
-		return array(
+		$checks = array(
 			self::woocommerce(),
 			self::shipstation_plugin(),
 			self::shipstation_connection(),
@@ -38,6 +38,9 @@ final class Setup_Check {
 			self::products(),
 			self::updates(),
 		);
+
+		// A check with nothing to say (null) is left off the list.
+		return array_values( array_filter( $checks ) );
 	}
 
 	/**
@@ -179,15 +182,17 @@ final class Setup_Check {
 	}
 
 	/**
-	 * The retired Live Rates plugin is not active.
+	 * The retired Live Rates plugin, listed only while it is still active.
+	 *
+	 * @return array<string, string>|null
 	 */
-	private static function live_rates(): array {
+	private static function live_rates(): ?array {
 		$label = __( 'Live Rates for ShipStation (retired)', 'kanon-connector' );
 		if ( ShipStation::live_rates_active() ) {
 			return self::result( 'live_rates', self::WARN, $label, __( 'Still active. Remove it once Checkout Rates works, or shoppers may see two sets of rates. It also stores a ShipStation API key on this site.', 'kanon-connector' ), admin_url( 'plugins.php' ), __( 'Plugins', 'kanon-connector' ) );
 		}
 
-		return self::result( 'live_rates', self::PASS, $label, __( 'Not active.', 'kanon-connector' ) );
+		return null;
 	}
 
 	/**
