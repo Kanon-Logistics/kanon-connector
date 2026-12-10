@@ -62,15 +62,48 @@
 	} );
 
 	/**
-	 * A running product check: reload every few seconds so the progress bar moves, dropping the
-	 * one-time "check started" message from the URL.
+	 * A running product check: check the products in small steps from this page and move the bar
+	 * after each one, then reload to show the results. After repeated errors, fall back to reloading.
 	 */
-	var live = document.querySelector( '[data-kanon-refresh]' );
-	if ( live ) {
-		window.setTimeout( function () {
+	var live = document.querySelector( '[data-kanon-audit]' );
+	if ( live && window.fetch && window.FormData ) {
+		var bar = live.querySelector( 'progress' );
+		var seen = live.querySelector( '[data-kanon-seen]' );
+		var total = live.querySelector( '[data-kanon-total]' );
+		var failures = 0;
+		var reload = function () {
 			var url = new URL( window.location.href );
 			url.searchParams.delete( 'kanon-message' );
 			window.location.replace( url.toString() );
-		}, 1000 * ( parseInt( live.getAttribute( 'data-kanon-refresh' ), 10 ) || 4 ) );
+		};
+		var step = function () {
+			var body = new FormData();
+			body.append( 'action', 'kanon_connector_audit_step' );
+			body.append( '_ajax_nonce', live.getAttribute( 'data-kanon-nonce' ) );
+			window.fetch( live.getAttribute( 'data-kanon-ajax' ), { method: 'POST', credentials: 'same-origin', body: body } )
+				.then( function ( response ) {
+					return response.json();
+				} )
+				.then( function ( response ) {
+					if ( ! response || ! response.success ) {
+						throw new Error( 'step failed' );
+					}
+					failures = 0;
+					if ( response.data.done ) {
+						reload();
+						return;
+					}
+					bar.max = Math.max( 1, response.data.total );
+					bar.value = response.data.seen;
+					seen.textContent = response.data.seen;
+					total.textContent = response.data.total;
+					window.setTimeout( step, 300 );
+				} )
+				.catch( function () {
+					failures++;
+					window.setTimeout( failures > 3 ? reload : step, 4000 );
+				} );
+		};
+		step();
 	}
 }() );

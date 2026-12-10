@@ -25,6 +25,7 @@ final class Admin {
 		add_action( 'admin_menu', array( self::class, 'menu' ), 60 );
 		add_action( 'admin_post_kanon_connector_save', array( self::class, 'handle_save' ) );
 		add_action( 'admin_post_kanon_connector_audit', array( self::class, 'handle_audit' ) );
+		add_action( 'wp_ajax_kanon_connector_audit_step', array( self::class, 'ajax_audit_step' ) );
 		add_action( 'admin_post_kanon_connector_rates', array( self::class, 'handle_rates' ) );
 		add_action( 'admin_post_kanon_connector_hub_connect', array( self::class, 'handle_hub_connect' ) );
 		add_action( 'admin_post_kanon_connector_hub_disconnect', array( self::class, 'handle_hub_disconnect' ) );
@@ -464,16 +465,18 @@ final class Admin {
 		echo '</form>';
 		$progress = Product_Audit::progress();
 		if ( $progress ) {
-			// data-kanon-refresh: admin.js reloads the page every few seconds until the check is done.
-			echo '<div class="kanon-connector-progress" data-kanon-refresh="4">';
+			// admin.js checks the products in small steps from this page and moves the bar after each one.
+			printf(
+				'<div class="kanon-connector-progress" data-kanon-audit data-kanon-ajax="%1$s" data-kanon-nonce="%2$s">',
+				esc_url( admin_url( 'admin-ajax.php' ) ),
+				esc_attr( wp_create_nonce( 'kanon_connector_audit_step' ) )
+			);
 			printf( '<progress max="%1$d" value="%2$d"></progress>', max( 1, $progress['total'] ), $progress['seen'] );
-			echo '<p>' . esc_html(
-				sprintf(
-					/* translators: %1$d: products checked so far, %2$d: products to check. */
-					__( 'Checking products: %1$d of %2$d. This page updates by itself.', 'kanon-connector' ),
-					$progress['seen'],
-					$progress['total']
-				)
+			echo '<p>' . sprintf(
+				/* translators: %1$s: products checked so far, %2$s: products to check. */
+				esc_html__( 'Checking products: %1$s of %2$s. Keep this page open to see it finish; it also finishes in the background if you leave.', 'kanon-connector' ),
+				'<span data-kanon-seen>' . (int) $progress['seen'] . '</span>',
+				'<span data-kanon-total>' . (int) $progress['total'] . '</span>'
 			) . ( $result ? ' ' . esc_html__( 'The results below are from the last finished check.', 'kanon-connector' ) : '' ) . '</p></div>';
 		}
 		if ( ! $result ) {
@@ -642,6 +645,24 @@ final class Admin {
 		$queued = Product_Audit::queue();
 		wp_safe_redirect( add_query_arg( 'kanon-message', $queued ? 'queued' : 'running', self::page_url( 'products' ) ) );
 		exit;
+	}
+
+	/**
+	 * One step of a running product check, for the progress bar on the Product data tab.
+	 */
+	public static function ajax_audit_step(): void {
+		check_ajax_referer( 'kanon_connector_audit_step' );
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_send_json_error( null, 403 );
+		}
+		$progress = Product_Audit::step();
+		wp_send_json_success(
+			array(
+				'done'  => null === $progress,
+				'seen'  => $progress['seen'] ?? 0,
+				'total' => $progress['total'] ?? 0,
+			)
+		);
 	}
 
 	/**

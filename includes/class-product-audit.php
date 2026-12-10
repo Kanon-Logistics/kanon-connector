@@ -28,6 +28,13 @@ final class Product_Audit {
 	const ACTION_BATCH    = 'kanon_connector_audit_batch';
 	const ACTION_EMAIL    = 'kanon_connector_weekly_email';
 	const BATCH_SIZE      = 100;
+
+	/** Products per step when the open Product data page drives the check, so the bar moves in small steps. */
+	const STEP_SIZE = 25;
+
+	/** One batch at a time: the page and the background queue can both be working on a run. */
+	const LOCK_OPTION  = 'kanon_connector_audit_lock';
+	const LOCK_SECONDS = 120;
 	const MAX_LISTED      = 1000;
 	const STALE_RUN_HOURS = 6;
 
@@ -108,8 +115,7 @@ final class Product_Audit {
 		// No Action Scheduler: run inline. Only reachable if WooCommerce is missing it.
 		self::start();
 		$run = get_option( self::RUN_OPTION );
-		while ( is_array( $run ) ) {
-			self::run_batch( (string) $run['id'] );
+		while ( is_array( $run ) && 'locked' !== self::process( (string) $run['id'], self::BATCH_SIZE ) ) {
 			$run = get_option( self::RUN_OPTION );
 		}
 
@@ -216,14 +222,14 @@ final class Product_Audit {
 	 * @param int $after_id Last ID already checked.
 	 * @return int[]
 	 */
-	private static function next_ids( int $after_id ): array {
+	private static function next_ids( int $after_id, int $limit ): array {
 		global $wpdb;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one indexed page per background batch.
 		$ids = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT ID FROM {$wpdb->posts} WHERE post_type IN ('product', 'product_variation') AND post_status = 'publish' AND ID > %d ORDER BY ID ASC LIMIT %d",
 				$after_id,
-				self::BATCH_SIZE
+				$limit
 			)
 		);
 
@@ -231,52 +237,125 @@ final class Product_Audit {
 	}
 
 	/**
-	 * Check one page of products, then queue the next page or finish.
+	 * Background batch: check one page of products, then queue the next page or finish.
 	 *
 	 * @param string $run_id Run this batch belongs to.
 	 */
 	public static function run_batch( $run_id = '' ): void {
+		$state = self::process( (string) $run_id, self::BATCH_SIZE );
+		if ( 'more' === $state ) {
+			self::next_batch( (string) $run_id );
+		} elseif ( 'locked' === $state && function_exists( 'as_schedule_single_action' ) ) {
+			// The open Product data page is checking right now. Try again shortly, so the check still
+			// finishes if that page is closed.
+			as_schedule_single_action( time() + 10, self::ACTION_BATCH, array( (string) $run_id ), self::GROUP );
+		}
+	}
+
+	/**
+	 * One small step for the open Product data page, so its progress bar moves while you watch.
+	 * Returns the progress afterwards, or null once the check has finished.
+	 *
+	 * @return array{seen: int, total: int}|null
+	 */
+	public static function step(): ?array {
 		$run = self::current_run();
-		if ( null === $run || (string) $run_id !== (string) $run['id'] || ! function_exists( 'wc_get_product' ) ) {
-			return;
+		if ( null === $run ) {
+			return null;
+		}
+		self::process( (string) $run['id'], self::STEP_SIZE );
+		wp_cache_delete( self::RUN_OPTION, 'options' );
+
+		return self::progress();
+	}
+
+	/**
+	 * Check up to $size products of a run.
+	 *
+	 * @param string $run_id Run to work on; anything else is ignored.
+	 * @param int    $size   Products to check.
+	 * @return string "more", "done", "locked" (another request is working on the run) or "gone".
+	 */
+	private static function process( string $run_id, int $size ): string {
+		if ( ! function_exists( 'wc_get_product' ) ) {
+			return 'gone';
+		}
+		if ( ! self::lock() ) {
+			return 'locked';
+		}
+		try {
+			// The other runner may have moved the run on since this request last read it.
+			wp_cache_delete( self::RUN_OPTION, 'options' );
+			$run = self::current_run();
+			if ( null === $run || $run_id !== (string) $run['id'] ) {
+				return 'gone';
+			}
+
+			$ids         = self::next_ids( (int) $run['last_id'], $size );
+			$run['seen'] = (int) ( $run['seen'] ?? 0 ) + count( $ids );
+			foreach ( $ids as $id ) {
+				$run['last_id'] = $id;
+				$product        = wc_get_product( $id );
+				if ( ! $product || ! $product->is_type( array( 'simple', 'variation' ) ) || ! self::in_scope( $product ) ) {
+					continue;
+				}
+				++$run['scanned'];
+				$problems = self::problems( $product );
+				if ( ! $problems ) {
+					continue;
+				}
+				++$run['products'];
+				foreach ( $problems as $problem ) {
+					++$run['counts'][ $problem ];
+				}
+				if ( count( $run['issues'] ) < self::MAX_LISTED ) {
+					$run['issues'][ $id ] = $problems;
+				}
+			}
+
+			if ( count( $ids ) === $size ) {
+				$run['touched_at'] = time();
+				if ( ! update_option( self::RUN_OPTION, $run, false ) ) {
+					// The progress could not be saved, so the next batch would repeat this one forever. Stop here.
+					delete_option( self::RUN_OPTION );
+
+					return 'gone';
+				}
+
+				return 'more';
+			}
+
+			self::finish( $run );
+
+			return 'done';
+		} finally {
+			self::unlock();
+		}
+	}
+
+	/**
+	 * Take the batch lock. An INSERT on the unique option name is atomic, so only one request
+	 * gets it. A lock older than LOCK_SECONDS was left by a request that died and is taken over.
+	 */
+	private static function lock(): bool {
+		global $wpdb;
+		$now = time();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- atomic lock, must not be cached.
+		if ( 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::LOCK_OPTION, (string) $now ) ) ) {
+			return true;
 		}
 
-		$ids         = self::next_ids( (int) $run['last_id'] );
-		$run['seen'] = (int) ( $run['seen'] ?? 0 ) + count( $ids );
-		foreach ( $ids as $id ) {
-			$run['last_id'] = $id;
-			$product        = wc_get_product( $id );
-			if ( ! $product || ! $product->is_type( array( 'simple', 'variation' ) ) || ! self::in_scope( $product ) ) {
-				continue;
-			}
-			++$run['scanned'];
-			$problems = self::problems( $product );
-			if ( ! $problems ) {
-				continue;
-			}
-			++$run['products'];
-			foreach ( $problems as $problem ) {
-				++$run['counts'][ $problem ];
-			}
-			if ( count( $run['issues'] ) < self::MAX_LISTED ) {
-				$run['issues'][ $id ] = $problems;
-			}
-		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- atomic takeover of a dead lock.
+		return 1 === (int) $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", (string) $now, self::LOCK_OPTION, $now - self::LOCK_SECONDS ) );
+	}
 
-		if ( count( $ids ) === self::BATCH_SIZE ) {
-			$run['touched_at'] = time();
-			if ( ! update_option( self::RUN_OPTION, $run, false ) ) {
-				// The progress could not be saved, so the next batch would repeat this one forever. Stop here.
-				delete_option( self::RUN_OPTION );
-
-				return;
-			}
-			self::next_batch( (string) $run['id'] );
-
-			return;
-		}
-
-		self::finish( $run );
+	/**
+	 * Release the batch lock.
+	 */
+	private static function unlock(): void {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- see lock().
+		$wpdb->delete( $wpdb->options, array( 'option_name' => self::LOCK_OPTION ) );
 	}
 
 	/**

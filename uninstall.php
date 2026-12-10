@@ -10,6 +10,7 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 delete_option( 'kanon_connector_settings' );
 delete_option( 'kanon_connector_audit' );
 delete_option( 'kanon_connector_audit_run' );
+delete_option( 'kanon_connector_audit_lock' );
 delete_option( 'kanon_connector_rate_order' );
 delete_option( 'kanon_connector_rates_seen' );
 delete_site_option( 'kanon_connector_auto_update_initialized' );
