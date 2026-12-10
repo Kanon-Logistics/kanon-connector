@@ -18,3 +18,14 @@
 .kanon-connector-rates code { font-size: 11px; }
 .kanon-connector-rates tbody tr:first-child [data-kanon-move="up"],
 .kanon-connector-rates tbody tr:last-child [data-kanon-move="down"] { visibility: hidden; }
+
+/* Heading with the Kanon mark. */
+.kanon-connector-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.kanon-connector-title img {
+	border-radius: 4px;
+}

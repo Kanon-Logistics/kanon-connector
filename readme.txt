@@ -3,7 +3,7 @@ Contributors: kanonlogistics
 Requires at least: 7.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0-beta.1
+Stable tag: 1.2.0-beta.2
 License: GPLv2 or later
 
 Connects a WooCommerce store to Kanon Logistics fulfillment.
@@ -24,6 +24,7 @@ Kanon Connector adds nothing to the storefront. At checkout it only reorders Shi
 
 = 1.2.0 =
 * Kanon Hub tab: connect to the Kanon Hub with a one-time code and WooCommerce's approval screen, see the key's last use, and disconnect.
+* Kanon icon on WordPress update screens and on the Kanon page.
 
 = 1.1.0 =
 * Rate order at checkout (ShipStation tab): arrange ShipStation rates and choose which one starts selected. Rates are listed as the store offers them, so a new service appears on its own.

@@ -122,7 +122,7 @@ final class Admin {
 		}
 		$current = self::current_tab();
 		echo '<div class="wrap kanon-connector">';
-		echo '<h1>' . esc_html__( 'Kanon Connector', 'kanon-connector' ) . '</h1>';
+		echo '<h1 class="kanon-connector-title"><img src="' . esc_url( plugins_url( 'assets/icon.svg', KANON_CONNECTOR_FILE ) ) . '" width="32" height="32" alt=""> ' . esc_html__( 'Kanon Connector', 'kanon-connector' ) . '</h1>';
 		self::flash();
 		echo '<nav class="nav-tab-wrapper">';
 		foreach ( self::tabs() as $key => $label ) {
