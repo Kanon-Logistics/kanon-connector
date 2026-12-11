@@ -63,6 +63,9 @@ function wp_delete_file( $file ) {
 	@unlink( $file );
 }
 
+// Stand-in for the plugin's settings: only the update channel matters here.
+eval( 'namespace KanonConnector; final class Settings { public static $channel = "stable"; public static function get( string $key ) { return "update_channel" === $key ? self::$channel : null; } }' );
+
 require __DIR__ . '/../includes/class-updates.php';
 
 use KanonConnector\Updates;
@@ -108,9 +111,12 @@ function result( $url, $extra = null ) {
 $url = publish( 'v1.3.1', $zip, v2sig( '1.3.1', $zip, $secret ) );
 check( 'genuine 1.3.1 installs', 'installed' === result( $url ) );
 
-// Pre-release tags work too.
+// Pre-release versions install on beta-channel stores only, even if posted as a normal release.
 $url = publish( 'v1.3.1-beta.2', $zip, v2sig( '1.3.1-beta.2', $zip, $secret ) );
-check( 'genuine 1.3.1-beta.2 installs', 'installed' === result( $url ) );
+check( 'genuine 1.3.1-beta.2 refused on the stable channel', 'kanon_connector_prerelease' === result( $url ) );
+KanonConnector\Settings::$channel = 'beta';
+check( 'genuine 1.3.1-beta.2 installs on the beta channel', 'installed' === result( $url ) );
+KanonConnector\Settings::$channel = 'stable';
 
 // One byte changed.
 $bad = $zip . 'x';
@@ -152,40 +158,58 @@ check( 'extra path segment refused', 'kanon_connector_untrusted_package' === res
 check( 'tag without v refused', 'kanon_connector_untrusted_package' === result( $base . '1.3.1/kanon-connector.zip' ) );
 check( 'other asset name refused', 'kanon_connector_untrusted_package' === result( $base . 'v1.3.1/kanon-connector-2.zip' ) );
 check( 'query string refused', 'kanon_connector_untrusted_package' === result( $base . 'v1.3.1/kanon-connector.zip?x=1' ) );
+check( 'trailing newline refused', 'kanon_connector_untrusted_package' === result( $base . "v1.3.1/kanon-connector.zip\n" ) );
 
 // Other plugins and earlier short-circuits pass straight through.
 check( 'other plugin untouched', false === Updates::verified_download( false, 'https://example.com/x.zip', null, array( 'plugin' => 'other/other.php' ) ) );
 check( 'earlier filter result kept', 'kept' === Updates::verified_download( 'kept', $base . 'v1.3.1/kanon-connector.zip', null, $ours ) );
 
-// bin/sign.php makes both signatures, and the store accepts its .v2.sig.
-$file = tempnam( sys_get_temp_dir(), 'kanon-zip-' );
-file_put_contents( $file, $zip );
-$cmd = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/sign.php' ) . ' ' . escapeshellarg( $file ) . ' 1.3.7';
-putenv( 'KANON_SIGNING_KEY=' . base64_encode( $secret ) );
-$lines = array_values( array_filter( explode( "\n", (string) shell_exec( $cmd ) ) ) );
-putenv( 'KANON_SIGNING_KEY' );
-unlink( $file );
+// bin/sign.php, with the key on standard input as publish-release.ps1 passes it.
 $public = sodium_crypto_sign_publickey( $pair );
-check( 'sign.php prints two signatures', 2 === count( $lines ) );
-check( 'sign.php line 1 verifies over the zip (1.2.1 stores)', isset( $lines[0] ) && sodium_crypto_sign_verify_detached( base64_decode( $lines[0] ), $zip, $public ) );
-$url = publish( 'v1.3.7', $zip, ( $lines[1] ?? '' ) . "\n" );
-check( 'sign.php line 2 installs on this version', 'installed' === result( $url ) );
-$bad_version = (string) shell_exec( $cmd . 'x 2>&1' );
-check( 'sign.php refuses a malformed version', false === strpos( $bad_version, '=' ) );
-
-// bin/verify.php, which publish-release.ps1 runs before publishing.
-$file = tempnam( sys_get_temp_dir(), 'kanon-zip-' );
-file_put_contents( $file, $zip );
-$verify = function ( $version, $zip_sig, $v2_sig ) use ( $file, $public ) {
-	$cmd = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/verify.php' ) . ' ' . escapeshellarg( $file ) . ' ' . escapeshellarg( $version ) . ' '
-		. escapeshellarg( base64_encode( $public ) ) . ' ' . escapeshellarg( $zip_sig ) . ' ' . escapeshellarg( $v2_sig );
+function run_signer( $file, $version, $stdin ) {
+	$cmd  = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/sign.php' ) . ' ' . escapeshellarg( $file ) . ' ' . escapeshellarg( $version );
+	$proc = proc_open( $cmd, array( array( 'pipe', 'r' ), array( 'pipe', 'w' ), array( 'pipe', 'w' ) ), $pipes );
+	fwrite( $pipes[0], $stdin );
+	fclose( $pipes[0] );
+	$out = stream_get_contents( $pipes[1] );
+	fclose( $pipes[1] );
+	fclose( $pipes[2] );
+	$code = proc_close( $proc );
+	return array( $code, array_values( array_filter( explode( "\n", (string) $out ) ) ) );
+}
+function run_verify( $args ) {
+	$cmd = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/verify.php' );
+	foreach ( $args as $arg ) {
+		$cmd .= ' ' . escapeshellarg( $arg );
+	}
 	exec( $cmd, $out, $code );
 	return $code;
-};
-check( 'verify.php accepts sign.php output', 0 === $verify( '1.3.7', $lines[0] ?? '', $lines[1] ?? '' ) );
-check( 'verify.php refuses the wrong version', 1 === $verify( '1.3.8', $lines[0] ?? '', $lines[1] ?? '' ) );
-check( 'verify.php refuses swapped signatures', 1 === $verify( '1.3.7', $lines[1] ?? '', $lines[0] ?? '' ) );
-check( 'verify.php refuses another key', 1 === $verify( '1.3.7', trim( v2sig( '1.3.7', $zip, $other ) ), $lines[1] ?? '' ) );
+}
+$file = tempnam( sys_get_temp_dir(), 'kanon-zip-' );
+file_put_contents( $file, $zip );
+list( $code, $lines ) = run_signer( $file, '1.3.7', base64_encode( $secret ) . "\n" );
+check( 'sign.php prints the SHA-256 and two signatures', 0 === $code && 3 === count( $lines ) && hash( 'sha256', $zip ) === ( $lines[0] ?? '' ) );
+check( 'sign.php .sig verifies over the zip (1.2.1 stores)', isset( $lines[1] ) && sodium_crypto_sign_verify_detached( (string) base64_decode( $lines[1] ), $zip, $public ) );
+$url = publish( 'v1.3.7', $zip, ( $lines[2] ?? '' ) . "\n" );
+check( 'sign.php .v2.sig installs on this version', 'installed' === result( $url ) );
+list( $code ) = run_signer( $file, '1.3.7x', base64_encode( $secret ) . "\n" );
+check( 'sign.php refuses a malformed version', 0 !== $code );
+list( $code ) = run_signer( $file, '1.3.7', "not a key\n" );
+check( 'sign.php refuses a malformed key', 0 !== $code );
+
+$pub = base64_encode( $public );
+check( 'verify.php accepts sign.php output', 0 === run_verify( array( $file, '1.3.7', $pub, $lines[2] ?? '', $pub, $lines[1] ?? '' ) ) );
+check( 'verify.php accepts the v2 signature alone', 0 === run_verify( array( $file, '1.3.7', $pub, $lines[2] ?? '' ) ) );
+check( 'verify.php refuses the wrong version', 1 === run_verify( array( $file, '1.3.8', $pub, $lines[2] ?? '', $pub, $lines[1] ?? '' ) ) );
+check( 'verify.php refuses swapped signatures', 1 === run_verify( array( $file, '1.3.7', $pub, $lines[1] ?? '', $pub, $lines[2] ?? '' ) ) );
+check( 'verify.php refuses another key', 1 === run_verify( array( $file, '1.3.7', $pub, trim( v2sig( '1.3.7', $zip, $other ) ) ) ) );
+
+// Key rotation: the .sig is made with the old key (what 1.2.1 stores trust), the .v2.sig with the new one.
+$new_pair = sodium_crypto_sign_keypair();
+list( $code, $rot ) = run_signer( $file, '1.3.7', base64_encode( sodium_crypto_sign_secretkey( $new_pair ) ) . "\n" . base64_encode( $secret ) . "\n" );
+$new_pub = base64_encode( sodium_crypto_sign_publickey( $new_pair ) );
+check( 'rotation: both signatures check out with their own keys', 0 === $code && 0 === run_verify( array( $file, '1.3.7', $new_pub, $rot[2] ?? '', $pub, $rot[1] ?? '' ) ) );
+check( 'rotation: the .sig does not check out with the new key', 1 === run_verify( array( $file, '1.3.7', $new_pub, $rot[2] ?? '', $new_pub, $rot[1] ?? '' ) ) );
 unlink( $file );
 
 echo PHP_EOL . ( $failures ? "$failures FAILED" : 'All passed' ) . PHP_EOL;

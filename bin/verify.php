@@ -1,27 +1,41 @@
 <?php
 /**
- * Checks a release's two signatures against a public key, the way stores do. Sees no secret key.
+ * Checks a release's signatures against public keys, the way stores do. Sees no secret key.
  * bin/publish-release.ps1 runs it before publishing:
  *
- *   php bin/verify.php kanon-connector.zip 1.3.0 PUBLIC_KEY ZIP_SIG V2_SIG
+ *   php bin/verify.php kanon-connector.zip 1.3.0 PUBLIC_KEY V2_SIG [LEGACY_PUBLIC_KEY ZIP_SIG]
  *
- * ZIP_SIG is checked over the zip alone (stores on 1.2.1 and older), V2_SIG over
- * "kanon-connector\n{version}\n{SHA-256 of the zip}" (newer stores). Exits 0 only if both check out.
+ * V2_SIG is checked over "kanon-connector\n{version}\n{SHA-256 of the zip}" against the public key
+ * built into the release (newer stores). ZIP_SIG, if given, is checked over the zip alone against
+ * the key stores on 1.2.1 and older trust. Exits 0 only if every signature given checks out.
  *
  * @package KanonConnector
  */
 
-if ( PHP_SAPI !== 'cli' || 6 !== count( $argv ) ) {
-	fwrite( STDERR, "Usage: php bin/verify.php kanon-connector.zip 1.3.0 PUBLIC_KEY ZIP_SIG V2_SIG\n" );
+if ( PHP_SAPI !== 'cli' || ( 5 !== count( $argv ) && 7 !== count( $argv ) ) ) {
+	fwrite( STDERR, "Usage: php bin/verify.php kanon-connector.zip 1.3.0 PUBLIC_KEY V2_SIG [LEGACY_PUBLIC_KEY ZIP_SIG]\n" );
 	exit( 2 );
 }
-list( , $file, $version, $public, $zip_sig, $v2_sig ) = $argv;
-$key     = base64_decode( $public, true );
-$zip_raw = base64_decode( $zip_sig, true );
-$v2_raw  = base64_decode( $v2_sig, true );
-$zip     = file_get_contents( $file );
-if ( false === $key || 32 !== strlen( $key ) || false === $zip_raw || 64 !== strlen( $zip_raw ) || false === $v2_raw || 64 !== strlen( $v2_raw ) || false === $zip ) {
+
+/**
+ * Whether a base64 signature checks out over a message with a base64 public key.
+ *
+ * @param string $signature Base64 signature.
+ * @param string $message   Signed bytes.
+ * @param string $public    Base64 public key.
+ */
+function kanon_verify( $signature, $message, $public ) {
+	$sig = base64_decode( $signature, true );
+	$key = base64_decode( $public, true );
+	return false !== $sig && 64 === strlen( $sig ) && false !== $key && 32 === strlen( $key ) && sodium_crypto_sign_verify_detached( $sig, $message, $key );
+}
+
+$zip = file_get_contents( $argv[1] );
+if ( false === $zip || '' === $zip ) {
 	exit( 1 );
 }
-$message = "kanon-connector\n" . $version . "\n" . hash( 'sha256', $zip );
-exit( sodium_crypto_sign_verify_detached( $zip_raw, $zip, $key ) && sodium_crypto_sign_verify_detached( $v2_raw, $message, $key ) ? 0 : 1 );
+$ok = kanon_verify( $argv[4], "kanon-connector\n" . $argv[2] . "\n" . hash( 'sha256', $zip ), $argv[3] );
+if ( 7 === count( $argv ) ) {
+	$ok = $ok && kanon_verify( $argv[6], $zip, $argv[5] );
+}
+exit( $ok ? 0 : 1 );

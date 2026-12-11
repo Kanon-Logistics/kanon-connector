@@ -21,11 +21,12 @@ defined( 'ABSPATH' ) || exit;
  *    plugin slug, the release's version and the zip's SHA-256, so a zip from anyone else, or an
  *    older signed zip posted as a newer version, is refused before it is unpacked. That holds even
  *    for someone who takes over the GitHub repository.
- * 3. The release must be newer than the installed version.
+ * 3. The release must be newer than the installed version, and a pre-release version (with a
+ *    suffix such as -beta.1) installs only on beta-channel stores.
  * 4. Without both a repository URL and a public key, the update checker does not start at all.
  *
- * Releases also carry kanon-connector.zip.sig, a signature over the zip alone. Only versions up to
- * 1.2.1 check that one; this version ignores it. bin/publish-release.ps1 makes both.
+ * Stable releases may also carry kanon-connector.zip.sig, a signature over the zip alone, so stores
+ * still on 1.2.1 or older can update. This version ignores it. bin/publish-release.ps1 makes both.
  *
  * Automatic updates use WordPress's own per-plugin setting, so the toggle in Kanon's settings and
  * the "Enable auto-updates" link on the Plugins screen are the same switch.
@@ -149,13 +150,17 @@ final class Updates {
 		$releases = self::repo_url() . 'releases/download/';
 		$key      = self::public_key();
 		// Exactly .../releases/download/v{version}/kanon-connector.zip: the version is the release's tag.
-		$pattern = '#^' . preg_quote( $releases, '#' ) . 'v(' . self::VERSION_PATTERN . ')/kanon-connector\.zip$#';
+		$pattern = '#^' . preg_quote( $releases, '#' ) . 'v(' . self::VERSION_PATTERN . ')/kanon-connector\.zip$#D';
 		if ( null === $key || ! preg_match( $pattern, (string) $package, $match ) ) {
 			return new \WP_Error( 'kanon_connector_untrusted_package', __( 'Kanon Connector update refused: the package does not come from Kanon\'s release repository.', 'kanon-connector' ) );
 		}
 		$version = $match[1];
 		if ( ! version_compare( $version, (string) KANON_CONNECTOR_VERSION, '>' ) ) {
 			return new \WP_Error( 'kanon_connector_not_newer', __( 'Kanon Connector update refused: the release is not newer than the installed version.', 'kanon-connector' ) );
+		}
+		// A pre-release version (1.3.0-beta.1) is for beta-channel stores only, even if it is posted as a normal release.
+		if ( false !== strpos( $version, '-' ) && 'beta' !== Settings::get( 'update_channel' ) ) {
+			return new \WP_Error( 'kanon_connector_prerelease', __( 'Kanon Connector update refused: this is a beta release and the store is on the stable channel.', 'kanon-connector' ) );
 		}
 
 		$signature = wp_safe_remote_get( $package . self::SIGNATURE_SUFFIX, array( 'timeout' => 30 ) );
