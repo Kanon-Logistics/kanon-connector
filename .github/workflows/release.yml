@@ -1,8 +1,12 @@
-# Publishes a release that Kanon Connector sites can update to.
+# Builds and checks a Kanon Connector release and leaves it as a DRAFT on GitHub.
 #
-# Push a tag that matches the plugin version, for example:
-#   git tag v1.0.1 && git push origin v1.0.1
-# Tags with a suffix (v1.1.0-beta.1) become GitHub pre-releases, which only beta-channel stores install.
+# The signing key never comes to GitHub. To release:
+#   1. Bump the Version header, KANON_CONNECTOR_VERSION and readme.txt's Stable tag; merge to main.
+#   2. git tag v1.3.0 && git push origin v1.3.0      (this workflow builds the draft)
+#   3. On your computer: .\bin\publish-release.ps1 v1.3.0
+#      It checks the draft matches the tagged commit, asks for the signing key, signs and publishes.
+# Tags with a suffix (v1.3.0-beta.1) become GitHub pre-releases, which only beta-channel stores install.
+# Stores never see a draft, and refuse any zip without a valid signature.
 name: Release
 
 on:
@@ -10,47 +14,60 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  draft:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check the tag matches the plugin version
+      - name: Check the tag, the version and the branch
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME#v}"
+          echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
           HEADER=$(grep -m1 -E '^\s*\*\s*Version:' kanon-connector.php | awk '{print $NF}')
           # The define has a space before ");" (WordPress style), so allow spaces there.
           CONSTANT=$(grep -m1 "KANON_CONNECTOR_VERSION'" kanon-connector.php | sed -E "s/.*'([^']+)'[[:space:]]*\);.*/\1/")
           STABLE=$(grep -m1 '^Stable tag:' readme.txt | awk '{print $NF}')
+          PUB=$(grep -m1 "KANON_CONNECTOR_UPDATE_PUBLIC_KEY', '" kanon-connector.php | sed -E "s/.*', '([^']*)'.*/\1/")
           echo "tag=$TAG header=$HEADER constant=$CONSTANT readme=$STABLE"
           test "$TAG" = "$HEADER" && test "$TAG" = "$CONSTANT" && test "$TAG" = "$STABLE"
+          test -n "$PUB" || { echo "KANON_CONNECTOR_UPDATE_PUBLIC_KEY is empty, so stores could never verify this release."; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "The tagged commit is not on main."; exit 1; }
 
       - name: Lint PHP
-        run: find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+        run: find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l > /dev/null
+
+      - name: Test the update signature check
+        run: php bin/test-updates.php
 
       - name: Build kanon-connector.zip
         run: |
+          set -euo pipefail
           mkdir -p /tmp/stage/kanon-connector
-          rsync -a --exclude '.git*' --exclude '.github' --exclude 'bin' ./ /tmp/stage/kanon-connector/
-          (cd /tmp/stage && zip -qr "$GITHUB_WORKSPACE/kanon-connector.zip" kanon-connector)
+          # bin/publish-release.ps1 checks the zip against the tagged commit with these same rules:
+          # leave out any path part that starts with .git or is named bin.
+          rsync -a --exclude '.git*' --exclude 'bin' ./ /tmp/stage/kanon-connector/
+          (cd /tmp/stage && zip -qrX "$GITHUB_WORKSPACE/kanon-connector.zip" kanon-connector)
+          sha256sum kanon-connector.zip
 
-      - name: Sign kanon-connector.zip
-        env:
-          KANON_SIGNING_KEY: ${{ secrets.KANON_SIGNING_KEY }}
-        run: |
-          php bin/sign.php kanon-connector.zip > kanon-connector.zip.sig
-          # Prove the signature against the public key built into this release before publishing it.
-          PUB=$(grep -m1 "KANON_CONNECTOR_UPDATE_PUBLIC_KEY', '" kanon-connector.php | sed -E "s/.*', '([^']+)'.*/\1/")
-          php -r '$k=base64_decode($argv[1],true);$s=base64_decode(trim(file_get_contents("kanon-connector.zip.sig")),true);exit(sodium_crypto_sign_verify_detached($s,file_get_contents("kanon-connector.zip"),$k)?0:1);' "$PUB"
-
-      - name: Publish the GitHub release
+      - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           PRERELEASE=""
           case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
-          gh release create "$TAG" kanon-connector.zip kanon-connector.zip.sig --title "$TAG" --generate-notes $PRERELEASE
+          gh release create "$TAG" kanon-connector.zip -R "$GITHUB_REPOSITORY" --draft --title "$TAG" --generate-notes --verify-tag $PRERELEASE

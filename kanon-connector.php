@@ -39,8 +39,9 @@ if ( ! defined( 'KANON_CONNECTOR_UPDATE_REPO' ) ) {
 
 /*
  * Ed25519 public key (base64) that every release zip must be signed with. Made with bin/keygen.php
- * on Dec 9 2026. The private key lives only in the repository's KANON_SIGNING_KEY Actions secret
- * and Sean's password manager. Updates stay off unless both this key and the repository URL are set.
+ * on Dec 9 2026. The private key lives only in Sean's password manager: releases are signed on his
+ * computer with bin/publish-release.ps1, never in GitHub Actions. Updates stay off unless both this
+ * key and the repository URL are set.
  */
 if ( ! defined( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY' ) ) {
 	define( 'KANON_CONNECTOR_UPDATE_PUBLIC_KEY', 'ewDXIVtGoeKs8x2uC+mtHglXvilpls4T3ZGwTgbSxTw=' );

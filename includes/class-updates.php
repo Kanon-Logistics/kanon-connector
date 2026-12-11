@@ -16,10 +16,16 @@ defined( 'ABSPATH' ) || exit;
  * 1. Only a published GitHub release with an attached kanon-connector.zip counts. The library's
  *    fallbacks (highest tag, branch) are switched off, so GitHub's auto-generated source zip is
  *    never installed.
- * 2. Every zip must carry a valid Ed25519 signature (kanon-connector.zip.sig) made with Kanon's
- *    private signing key. The public key is built into the plugin. A zip from anyone else,
- *    including someone who takes over the GitHub repository, is refused before it is unpacked.
- * 3. Without both a repository URL and a public key, the update checker does not start at all.
+ * 2. Every zip must carry a valid Ed25519 signature (kanon-connector.zip.v2.sig) made with Kanon's
+ *    private signing key. The public key is built into the plugin. The signature covers the
+ *    plugin slug, the release's version and the zip's SHA-256, so a zip from anyone else, or an
+ *    older signed zip posted as a newer version, is refused before it is unpacked. That holds even
+ *    for someone who takes over the GitHub repository.
+ * 3. The release must be newer than the installed version.
+ * 4. Without both a repository URL and a public key, the update checker does not start at all.
+ *
+ * Releases also carry kanon-connector.zip.sig, a signature over the zip alone. Only versions up to
+ * 1.2.1 check that one; this version ignores it. bin/publish-release.ps1 makes both.
  *
  * Automatic updates use WordPress's own per-plugin setting, so the toggle in Kanon's settings and
  * the "Enable auto-updates" link on the Plugins screen are the same switch.
@@ -29,6 +35,8 @@ final class Updates {
 	const SLUG             = 'kanon-connector';
 	const ASSET_PATTERN    = '/^kanon-connector\.zip$/';
 	const AUTO_INIT_OPTION = 'kanon_connector_auto_update_initialized';
+	const SIGNATURE_SUFFIX = '.v2.sig';
+	const VERSION_PATTERN  = '[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?';
 
 	/**
 	 * The update checker, once started.
@@ -114,6 +122,16 @@ final class Updates {
 	}
 
 	/**
+	 * The message a release signature covers. bin/sign.php builds the same string.
+	 *
+	 * @param string $version Release version, without the "v" of the tag.
+	 * @param string $sha256  Lowercase hex SHA-256 of kanon-connector.zip.
+	 */
+	public static function signed_message( string $version, string $sha256 ): string {
+		return self::SLUG . "\n" . $version . "\n" . $sha256;
+	}
+
+	/**
 	 * Download a Kanon Connector update ourselves and install it only if its signature checks out.
 	 * Other plugins' downloads pass straight through.
 	 *
@@ -130,11 +148,17 @@ final class Updates {
 		}
 		$releases = self::repo_url() . 'releases/download/';
 		$key      = self::public_key();
-		if ( null === $key || 0 !== strpos( (string) $package, $releases ) || ! preg_match( '#/kanon-connector\.zip$#', (string) $package ) ) {
+		// Exactly .../releases/download/v{version}/kanon-connector.zip: the version is the release's tag.
+		$pattern = '#^' . preg_quote( $releases, '#' ) . 'v(' . self::VERSION_PATTERN . ')/kanon-connector\.zip$#';
+		if ( null === $key || ! preg_match( $pattern, (string) $package, $match ) ) {
 			return new \WP_Error( 'kanon_connector_untrusted_package', __( 'Kanon Connector update refused: the package does not come from Kanon\'s release repository.', 'kanon-connector' ) );
 		}
+		$version = $match[1];
+		if ( ! version_compare( $version, (string) KANON_CONNECTOR_VERSION, '>' ) ) {
+			return new \WP_Error( 'kanon_connector_not_newer', __( 'Kanon Connector update refused: the release is not newer than the installed version.', 'kanon-connector' ) );
+		}
 
-		$signature = wp_safe_remote_get( $package . '.sig', array( 'timeout' => 30 ) );
+		$signature = wp_safe_remote_get( $package . self::SIGNATURE_SUFFIX, array( 'timeout' => 30 ) );
 		$encoded   = 200 === (int) wp_remote_retrieve_response_code( $signature ) ? trim( (string) wp_remote_retrieve_body( $signature ), " \n\r\t\v\0" ) : '';
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- decoding a signature, not hiding code.
 		$raw = base64_decode( $encoded, true );
@@ -149,11 +173,10 @@ final class Updates {
 		if ( is_wp_error( $file ) ) {
 			return $file;
 		}
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- local temp file.
-		$contents = (string) file_get_contents( $file );
-		$valid    = false;
+		$sha256 = (string) hash_file( 'sha256', $file );
+		$valid  = false;
 		try {
-			$valid = sodium_crypto_sign_verify_detached( $raw, $contents, $key );
+			$valid = 64 === strlen( $sha256 ) && sodium_crypto_sign_verify_detached( $raw, self::signed_message( $version, $sha256 ), $key );
 		} catch ( \Throwable $e ) {
 			$valid = false;
 		}
