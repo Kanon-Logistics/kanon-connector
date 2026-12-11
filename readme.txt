@@ -3,7 +3,7 @@ Contributors: kanonlogistics
 Requires at least: 7.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 
 Connects a WooCommerce store to Kanon Logistics fulfillment.
@@ -21,6 +21,9 @@ Connects a WooCommerce store to Kanon Logistics fulfillment.
 Kanon Connector adds nothing to the storefront. At checkout it only reorders ShipStation's rates and picks the default, once you save a rate order. Orders and checkout rates go directly between the store and ShipStation, never through Kanon. The plugin contacts the Kanon Hub only when you connect, through WooCommerce's own approval screen; checkout never depends on it.
 
 == Changelog ==
+
+= 1.2.1 =
+* Settings: "Kanon fulfills this store" is on for a new install. Stores that already have the plugin keep their setting.
 
 = 1.2.0 =
 * Updates: new versions install from Dashboard > Updates like any other plugin, and every download is checked against Kanon's signature before it is installed.

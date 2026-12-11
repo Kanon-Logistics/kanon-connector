@@ -23,8 +23,9 @@ final class Settings {
 	 */
 	public static function defaults(): array {
 		return array(
-			// Stock fields are read-only for products Kanon fulfills. Off until Kanon staff turn it on.
-			'fulfills_store' => false,
+			// Stock fields are read-only for products Kanon fulfills. On for a new install; activation saves
+			// these defaults once, so a store that already has the plugin keeps its own setting.
+			'fulfills_store' => true,
 			// Where the weekly product data email goes. Empty means the site admin email.
 			'contact_email'  => '',
 			'portal_url'     => 'https://hub.kanonlogistics.com',
